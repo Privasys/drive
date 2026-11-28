@@ -15,11 +15,15 @@ import (
 
 // A key whose policy asks for binding v2 on UpdatePolicy (a key created on a
 // constellation that holds owner operations to a wallet approval) takes a
-// measurement approval bound to its exact content: the approval names the
-// digest of the new policy, the policy version it replaces and the member set
-// of the constellation (wallet-signed-authority-wire-formats.md §5). The
-// owner's plain bearer is not enough there, so Drive asks the holder's wallet
-// straight away.
+// measurement approval bound to its exact content: an update_policy_from
+// (wallet-signed-authority-wire-formats.md §5.3) naming the policy replaced
+// and the new one, the policy version it replaces and the member set of the
+// constellation. The vaults accept a rule change in no other form, so Drive
+// asks the holder's wallet for exactly that.
+
+// ErrNoUpdateFrom means a member of the key's constellation does not list
+// update-policy-from-v1, the only form of rule change Drive sends.
+var ErrNoUpdateFrom = errors.New("vaultmek: approval v2: a vault of this key does not take update_policy_from; refusing to build any other form of update")
 
 // ErrPolicyNotLossless means the key's policy has something the vault
 // client's typed policy cannot carry, so Drive cannot rebuild it faithfully.
@@ -32,14 +36,10 @@ type TeesApprovalV2 struct {
 	NewPolicy vsdk.KeyPolicy
 	// NewPolicyJSON is NewPolicy exactly as the update request carries it.
 	NewPolicyJSON json.RawMessage
-	// Target is PD(NewPolicyJSON), or on an update_policy_from the target
-	// that binds both the replaced policy and the new one.
-	Target string
-	// From is set when every member lists update-policy-from-v1: the
-	// approval is an update_policy_from (formats §5.3), binding the policy
-	// replaced (CurrentPolicyJSON, the vaults' own serialisation, whose
-	// digest is ReplacedPD) as well as the new one.
-	From              bool
+	// Target is the update_policy_from target (formats §5.3): it binds the
+	// policy replaced (CurrentPolicyJSON, the vaults' own serialisation,
+	// whose digest is ReplacedPD) as well as the new one.
+	Target            string
 	CurrentPolicyJSON json.RawMessage
 	ReplacedPD        string
 	// PolicyVersion is the version the update replaces.
@@ -141,27 +141,26 @@ func (c *Client) PrepareTeesApprovalV2(ctx context.Context, ref Ref, grant strin
 		}
 		ids = append(ids, id)
 	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("vaultmek: approval v2: the key has no vaults")
+	}
 	members := make([]string, 0, len(ids))
-	from := len(ids) > 0
 	for _, id := range ids {
-		members = append(members, strings.ToLower(id.MemberID))
 		if !id.Has(vsdk.CapabilityUpdatePolicyFrom) {
-			from = false
+			return nil, ErrNoUpdateFrom
 		}
+		members = append(members, strings.ToLower(id.MemberID))
 	}
 	sort.Strings(members)
-	a := &TeesApprovalV2{
-		NewPolicy: np, NewPolicyJSON: raw, Target: target,
+	ft, err := vsdk.UpdatePolicyFromTarget(curPD, target)
+	if err != nil {
+		return nil, fmt.Errorf("vaultmek: approval v2: %w", err)
+	}
+	return &TeesApprovalV2{
+		NewPolicy: np, NewPolicyJSON: raw, Target: ft,
+		CurrentPolicyJSON: ref.Policy, ReplacedPD: curPD,
 		PolicyVersion: ref.PolicyVersion, Members: members, Identities: ids,
-	}
-	if from {
-		ft, ferr := vsdk.UpdatePolicyFromTarget(curPD, target)
-		if ferr != nil {
-			return nil, fmt.Errorf("vaultmek: approval v2: %w", ferr)
-		}
-		a.From, a.Target, a.CurrentPolicyJSON, a.ReplacedPD = true, ft, ref.Policy, curPD
-	}
-	return a, nil
+	}, nil
 }
 
 // RefreshTeesV2 sends the approved policy update to every member, with the
@@ -183,12 +182,7 @@ func (c *Client) RefreshTeesV2(ctx context.Context, ref Ref, a *TeesApprovalV2, 
 			continue
 		}
 		// The exact bytes the holder approved (PD binds them).
-		var uerr error
-		if a.From {
-			_, uerr = vc.UpdatePolicyRawFrom(ctx, ref.Handle, a.NewPolicyJSON, a.ReplacedPD, vsdk.ApprovalToken{JWT: approval})
-		} else {
-			_, uerr = vc.UpdatePolicyRaw(ctx, ref.Handle, a.NewPolicyJSON, vsdk.ApprovalToken{JWT: approval})
-		}
+		_, uerr := vc.UpdatePolicyRawFrom(ctx, ref.Handle, a.NewPolicyJSON, a.ReplacedPD, vsdk.ApprovalToken{JWT: approval})
 		vc.Close()
 		if uerr != nil {
 			failed = append(failed, fmt.Sprintf("%s: update policy: %v", ep, uerr))

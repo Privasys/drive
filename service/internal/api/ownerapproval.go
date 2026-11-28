@@ -22,41 +22,33 @@ import (
 // operation, is the only authority Drive presents to the vaults.
 
 // approvalRequest is the body the caller sends to privasys.id's
-// POST /fido2/vault-approval/begin for this key. v2 nil is the v1
-// "policy-update" approval (a key whose rule does not take binding 2).
+// POST /fido2/vault-approval/begin for this key: a binding-2
+// update_policy_from (formats §5.3), bound to the exact new policy, the
+// policy it replaces (as the vaults serialise it, so the wallet can show the
+// difference), the version replaced and the constellation's members; the
+// wallet verifies each member's identity quote and shows the policy.
 // audience is the key's constellation audience: the approval token must
 // carry it for those vaults to accept it.
 func approvalRequest(handle, audience string, v2 *vaultmek.TeesApprovalV2) map[string]any {
 	in := map[string]any{
-		"operation":   "policy-update",
-		"handle":      handle,
-		"ttl_seconds": 300,
+		"binding_version":   2,
+		"operation":         "update_policy_from",
+		"handle":            handle,
+		"ttl_seconds":       300,
+		"target":            v2.Target,
+		"policy_version":    v2.PolicyVersion,
+		"members":           v2.Members,
+		"member_identities": v2.Identities,
+		"issuer_index":      0,
+		"new_policy":        v2.NewPolicyJSON,
+		"current_policy":    v2.CurrentPolicyJSON,
+		// What the approval is for, in words: the wallet shows it as given.
 		"context": map[string]any{
 			"app_name": "Privasys Drive",
 			"key_type": "Your Drive key",
 			"source":   "Privasys Drive was updated; approve the new version to keep opening your files.",
+			"summary":  "Let Privasys Drive open your Drive key with its updated build.",
 		},
-	}
-	if v2 != nil {
-		// Binding v2: the approval is bound to the exact new policy, the
-		// version it replaces and the constellation's members; the wallet
-		// verifies each member's identity quote and shows the policy.
-		in["binding_version"] = 2
-		in["operation"] = "update_policy"
-		in["target"] = v2.Target
-		in["policy_version"] = v2.PolicyVersion
-		in["members"] = v2.Members
-		in["member_identities"] = v2.Identities
-		in["issuer_index"] = 0
-		in["new_policy"] = v2.NewPolicyJSON
-		// What the approval is for, in words: the wallet shows it as given.
-		in["context"].(map[string]any)["summary"] = "Let Privasys Drive open your Drive key with its updated build."
-		if v2.From {
-			// update_policy_from (formats §5.3): the policy replaced, as the
-			// vaults serialise it, so the wallet can show the difference.
-			in["operation"] = "update_policy_from"
-			in["current_policy"] = v2.CurrentPolicyJSON
-		}
 	}
 	if audience != "" {
 		in["audience"] = audience
@@ -86,7 +78,8 @@ func isApprovalToken(tok string) bool {
 }
 
 // teesV2Provider is the binding-v2 measurement approval (vaultmek/teesv2.go):
-// vaultmek.Client implements it; a provider without it takes the v1 path.
+// vaultmek.Client implements it; a provider without it is never asked for
+// an approval (the re-arm answers move_needed).
 type teesV2Provider interface {
 	PrepareTeesApprovalV2(ctx context.Context, ref vaultmek.Ref, grant string) (*vaultmek.TeesApprovalV2, error)
 	RefreshTeesV2(ctx context.Context, ref vaultmek.Ref, a *vaultmek.TeesApprovalV2, approval string) error

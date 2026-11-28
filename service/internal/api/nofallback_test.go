@@ -97,7 +97,7 @@ func TestBindingV2TwoStep(t *testing.T) {
 	mek := sha256.Sum256([]byte("vault-held-tenant-mek"))
 	plan := &vaultmek.TeesApprovalV2{
 		NewPolicyJSON: json.RawMessage(`{"v":2}`), Target: "cd", PolicyVersion: 3,
-		Members: []string{"m1"}, From: true, CurrentPolicyJSON: json.RawMessage(`{"v":1}`),
+		Members: []string{"m1"}, CurrentPolicyJSON: json.RawMessage(`{"v":1}`),
 	}
 	fake := &v2MEKs{fakeMEKs: &fakeMEKs{mek: mek[:], clearOnRefresh: true}, plan: plan}
 	url := v2Server(t, fake)
