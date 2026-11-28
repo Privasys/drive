@@ -16,6 +16,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type { AppChannel } from '@privasys/auth';
 import { Navbar, Footer } from '@privasys/ui';
 import { useDrive } from '~/lib/use-drive';
+import { useAuth } from '~/lib/privasys-auth';
 import { claimString, decodeTokenClaims } from '~/lib/token-claims';
 import { linkPreviewKey, parseLinkURL, type LinkParams } from '~/lib/share-link-url';
 import {
@@ -259,7 +260,10 @@ function LinkLanding() {
     // A claim is in the token because a sign-in asked for that disclosure and
     // the wallet put it to the holder; absent means they were never asked,
     // which is reported missing and runs the step-up that does ask.
-    const disclosed = useMemo(() => decodeTokenClaims(holderToken), [holderToken]);
+    // Read from the page's own session token, in the page only: that token is
+    // for the platform and never goes to Drive.
+    const sessionToken = useAuth().session?.token;
+    const disclosed = useMemo(() => decodeTokenClaims(sessionToken), [sessionToken]);
 
     const presentedAttributes = useCallback(
         (r: ResolvedLink): Record<string, string> | undefined => {

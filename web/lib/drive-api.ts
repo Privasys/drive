@@ -502,9 +502,9 @@ export interface LinkRequest {
 /**
  * Owner: mint a share link on a node. Secret is returned once.
  *
- * `holderToken` is the sharer's own token, which a paid attribute is charged
- * to: the sealed session names the sharer but carries no token, so it travels
- * in X-Holder-Token, as it does for app folders.
+ * `holderToken` is the sharer's own token for Drive's audience, which a paid
+ * attribute is charged to: the sealed session names the sharer but carries no
+ * token, so it travels in X-Holder-Token. Never the platform session token.
  */
 export function createLink(
     session: AppChannel,
@@ -1106,8 +1106,9 @@ export async function exportWorkspaceZip(
 
 // ---- App folders --------------------------------------------------------
 // The holder's window onto the working files an app keeps for them in its
-// own storage (the enclave OS's holder folders). Nothing is copied into
-// Drive: each call forwards the holder's own token to the app, which
+// own storage (the enclave OS's holder folders). PAUSED: Drive answers these
+// routes with a refusal and forwards nothing. Nothing is copied into
+// Drive: each call forwarded the holder's own token to the app, which
 // authenticates it exactly as it does the wallet's. The token travels in
 // X-Holder-Token because the sealed envelope keeps Authorization for the
 // session itself; Drive verifies it and binds it to the session's subject

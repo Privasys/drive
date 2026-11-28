@@ -127,8 +127,10 @@ interface DriveContextValue {
     /** Open the channel to Drive again and re-bootstrap. */
     reconnect: () => Promise<void>;
     /**
-     * The holder's own IdP token, for the calls Drive makes on their behalf
-     * to other apps (app folders): the sealed session asserts only the sub.
+     * The holder's own token for Drive's audience (app:<drive id>), sent in
+     * X-Holder-Token where Drive needs more than the sub the sealed session
+     * asserts: a sharer's payment, a visitor's proven attributes. Never the
+     * page's platform session token: an app is never given one.
      */
     holderToken: string | undefined;
 }
@@ -175,6 +177,22 @@ export function DriveProvider({ children }: { children: ReactNode }) {
     useEffect(() => {
         tokenRef.current = token;
     }, [token]);
+    // The session token is for the platform; Drive gets one minted for its
+    // own audience, refreshed whenever the session's token changes.
+    const [driveToken, setDriveToken] = useState<string | undefined>(undefined);
+    useEffect(() => {
+        if (!token || !DRIVE_AUDIENCE) {
+            setDriveToken(undefined);
+            return;
+        }
+        let live = true;
+        auth.token(DRIVE_AUDIENCE)
+            .then((t) => live && setDriveToken(t))
+            .catch(() => live && setDriveToken(undefined));
+        return () => {
+            live = false;
+        };
+    }, [token, auth.token]);
 
     const bootstrap = useCallback(async (ch: AppChannel) => {
         // Right after a fresh wallet ceremony the sealed channel can need a
@@ -377,7 +395,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
                 connectInto,
                 signOut,
                 reconnect,
-                holderToken: token
+                holderToken: driveToken
             }}
         >
             {children}
