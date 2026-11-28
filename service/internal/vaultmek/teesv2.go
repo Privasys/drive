@@ -141,20 +141,9 @@ func (c *Client) PrepareTeesApprovalV2(ctx context.Context, ref Ref, grant strin
 		}
 		ids = append(ids, id)
 	}
-	if len(ids) == 0 {
-		return nil, fmt.Errorf("vaultmek: approval v2: the key has no vaults")
-	}
-	members := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if !id.Has(vsdk.CapabilityUpdatePolicyFrom) {
-			return nil, ErrNoUpdateFrom
-		}
-		members = append(members, strings.ToLower(id.MemberID))
-	}
-	sort.Strings(members)
-	ft, err := vsdk.UpdatePolicyFromTarget(curPD, target)
+	members, ft, err := updateFromBinding(ids, curPD, target)
 	if err != nil {
-		return nil, fmt.Errorf("vaultmek: approval v2: %w", err)
+		return nil, err
 	}
 	return &TeesApprovalV2{
 		NewPolicy: np, NewPolicyJSON: raw, Target: ft,
@@ -163,9 +152,33 @@ func (c *Client) PrepareTeesApprovalV2(ctx context.Context, ref Ref, grant strin
 	}, nil
 }
 
-// RefreshTeesV2 sends the approved policy update to every member, with the
-// holder's approval token as both the owner bearer and the approval, and the
-// member set the vault rebuilds the approval's text from.
+// updateFromBinding is what an update_policy_from binds beyond the policies:
+// the members' ids, lower-case and sorted, and the target over PD(current)
+// and PD(new). Every member must list update-policy-from-v1, or no plan is
+// built (ErrNoUpdateFrom): Drive sends no other form of rule change.
+func updateFromBinding(ids []vsdk.VaultIdentity, curPD, newPD string) ([]string, string, error) {
+	if len(ids) == 0 {
+		return nil, "", fmt.Errorf("vaultmek: approval v2: the key has no vaults")
+	}
+	members := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !id.Has(vsdk.CapabilityUpdatePolicyFrom) {
+			return nil, "", ErrNoUpdateFrom
+		}
+		members = append(members, strings.ToLower(id.MemberID))
+	}
+	sort.Strings(members)
+	ft, err := vsdk.UpdatePolicyFromTarget(curPD, newPD)
+	if err != nil {
+		return nil, "", fmt.Errorf("vaultmek: approval v2: %w", err)
+	}
+	return members, ft, nil
+}
+
+// RefreshTeesV2 sends the approved update_policy_from to every member, on a
+// connection whose bearer is the holder's approval token (the vault takes it
+// as the approval) and which carries the member set the vault rebuilds the
+// approval's text from.
 func (c *Client) RefreshTeesV2(ctx context.Context, ref Ref, a *TeesApprovalV2, approval string) error {
 	if approval == "" {
 		return fmt.Errorf("vaultmek: a binding-v2 measurement approval needs the holder's approval token")
@@ -182,7 +195,7 @@ func (c *Client) RefreshTeesV2(ctx context.Context, ref Ref, a *TeesApprovalV2, 
 			continue
 		}
 		// The exact bytes the holder approved (PD binds them).
-		_, uerr := vc.UpdatePolicyRawFrom(ctx, ref.Handle, a.NewPolicyJSON, a.ReplacedPD, vsdk.ApprovalToken{JWT: approval})
+		_, uerr := vc.UpdatePolicyRawFrom(ctx, ref.Handle, a.NewPolicyJSON, a.ReplacedPD)
 		vc.Close()
 		if uerr != nil {
 			failed = append(failed, fmt.Sprintf("%s: update policy: %v", ep, uerr))

@@ -216,10 +216,10 @@ func (c *Client) dial(ctx context.Context, endpoint, mrenclaveHex, attServer, at
 	return c.dialAs(ctx, endpoint, mrenclaveHex, attServer, attToken, "")
 }
 
-// dialAs is dial with an optional OIDC bearer attached to every request
-// on the connection — the owner-authenticated path (UpdatePolicy for a
-// measurement approval), where the vault authorises by the caller's
-// OIDC principal on top of the app's attested transport identity.
+// dialAs is dial with an optional bearer attached to every request on the
+// connection: a holder's approval token for a measurement approval
+// (RefreshTeesV2), which the vault takes as the approval on top of the
+// app's attested transport identity.
 func (c *Client) dialAs(ctx context.Context, endpoint, mrenclaveHex, attServer, attToken, bearer string) (*vsdk.Client, error) {
 	return c.dialWith(ctx, endpoint, mrenclaveHex, attServer, attToken, bearer, nil)
 }

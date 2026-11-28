@@ -74,9 +74,6 @@ func (f *perHandleMEKs) Load(_ context.Context, ref vaultmek.Ref) ([]byte, error
 func (f *perHandleMEKs) Unwrap(context.Context, vaultmek.Ref, []byte, []byte) ([]byte, error) {
 	return nil, fmt.Errorf("not used")
 }
-func (f *perHandleMEKs) RefreshTees(context.Context, vaultmek.Ref, string, string) error {
-	return nil
-}
 func (f *perHandleMEKs) Regenerate(_ context.Context, ref vaultmek.Ref, b vaultmek.Bundle) (vaultmek.Ref, error) {
 	return vaultmek.Ref{}, fmt.Errorf("not used")
 }

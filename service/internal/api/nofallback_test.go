@@ -69,8 +69,8 @@ func TestBindingV2FailureHasNoFallback(t *testing.T) {
 				t.Fatalf("%v: want 502 with no approval described, got %d %s", prepErr, resp.StatusCode, body)
 			}
 		}
-		if len(fake.refreshed) != 0 || len(fake.v2sent) != 0 {
-			t.Fatalf("%v: an update was sent (v1 %v, v2 %v)", prepErr, fake.refreshed, fake.v2sent)
+		if len(fake.v2sent) != 0 {
+			t.Fatalf("%v: an update was sent (%v)", prepErr, fake.v2sent)
 		}
 	}
 }
@@ -86,7 +86,7 @@ func TestRestageNeededWithoutPolicyRecord(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "restage_needed") {
 		t.Fatalf("want 409 restage_needed, got %d %s", resp.StatusCode, body)
 	}
-	if len(fake.refreshed) != 0 || len(fake.v2sent) != 0 {
+	if len(fake.v2sent) != 0 {
 		t.Fatal("an update was sent")
 	}
 }
@@ -107,7 +107,7 @@ func TestBindingV2TwoStep(t *testing.T) {
 		!strings.Contains(string(body), `"binding_version":2`) {
 		t.Fatalf("step 1: %d %s", resp.StatusCode, body)
 	}
-	if len(fake.v2sent) != 0 || len(fake.refreshed) != 0 {
+	if len(fake.v2sent) != 0 {
 		t.Fatal("an update was sent before the approval")
 	}
 
@@ -116,8 +116,8 @@ func TestBindingV2TwoStep(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"measurement_approved":true`) {
 		t.Fatalf("step 2: %d %s", resp.StatusCode, body)
 	}
-	if len(fake.v2sent) != 1 || fake.v2sent[0] != approval || len(fake.refreshed) != 0 {
-		t.Fatalf("sent v2 %v, v1 %v", fake.v2sent, fake.refreshed)
+	if len(fake.v2sent) != 1 || fake.v2sent[0] != approval {
+		t.Fatalf("sent v2 %v", fake.v2sent)
 	}
 }
 
@@ -130,7 +130,7 @@ func (f *v2RefuseMEKs) RefreshTeesV2(context.Context, vaultmek.Ref, *vaultmek.Te
 }
 
 // TestStaleRecordSurfacesNoFallback: a vault refusing the approved update
-// (the record was stale) is an error to the caller, with no v1 attempt.
+// (the record was stale) is an error to the caller.
 func TestStaleRecordSurfacesNoFallback(t *testing.T) {
 	mek := sha256.Sum256([]byte("vault-held-tenant-mek"))
 	plan := &vaultmek.TeesApprovalV2{NewPolicyJSON: json.RawMessage(`{}`), Target: "t", PolicyVersion: 1}
@@ -146,9 +146,6 @@ func TestStaleRecordSurfacesNoFallback(t *testing.T) {
 	resp, body = doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, `{"grant":"fresh","approval_token":"`+testJWT(`{"vault_op":"op"}`)+`"}`)
 	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "does not match") {
 		t.Fatalf("stale record: want 502 with the vault's refusal, got %d %s", resp.StatusCode, body)
-	}
-	if len(fake.refreshed) != 0 {
-		t.Fatalf("the v1 path ran: %v", fake.refreshed)
 	}
 }
 
@@ -188,7 +185,7 @@ func TestApprovalTokensOffByDefault(t *testing.T) {
 			t.Fatalf("switch off: %d %s", resp.StatusCode, body)
 		}
 	}
-	if len(fake.v2sent) != 0 || len(fake.refreshed) != 0 {
+	if len(fake.v2sent) != 0 {
 		t.Fatal("an update was sent with the switch off")
 	}
 }

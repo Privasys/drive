@@ -37,9 +37,7 @@ pins before reporting the release done:
 - Drive's own `embeddings_dependency` configuration when the fleet it
   calls changes.
 
-Sovereign users re-approve the new measurement for their own tenant key at
-their next sign-in; an escrowed instance's owner approves it once with the
-`approve_org_mek_measurement` tool.
+Sovereign users re-approve the new measurement for their own tenant key at their next sign-in; an escrowed instance's org key owner approves it once, in their wallet, through the `approve_org_mek_measurement` tool (see section 5).
 
 ## 2. Platform contract
 
@@ -79,7 +77,7 @@ out keeps its value) but the mode must always be restated.
 | `mgmt_base_url` | URL | Control-plane API base. When set, the instance refreshes stale vault attestation tokens itself, resolves app display names for the "apps with access" list, and can notify a user's wallet. Mutable. |
 | `oidc_audience` | audiences, comma-separated | The audiences a user bearer must carry. Only access tokens are accepted (typ `at+jwt`, never an operation-bound approval), and only for a listed audience: on dev `privasys-platform-test,app:<this app id>`. Empty enforces the default: ONE platform audience, this environment's as the runtime names it (`PRIVASYS_AUDIENCE`, `privasys-platform` when absent or unknown), and `app:<this app id>`. Mutable. |
 | `oidc_audience_log_only` | boolean | Accept a bearer outside `oidc_audience` and log its audience once, to check a list against real traffic before enforcing it. Mutable. |
-| `accept_approval_tokens` | boolean | Let a key re-arm take the holder's bound (binding 2) approval token. Off by default: while it is off, a measurement change on a binding-2 key answers `approval_not_accepted_yet` and nothing is sent. Turn it on only once the runtime and the control plane refuse operation-bound tokens as bearers. Mutable. |
+| `accept_approval_tokens` | boolean | Let a tenant key re-arm, and the `approve_org_mek_measurement` tool, take the key owner's bound (binding 2) approval token. Off by default: while it is off, a measurement change on a binding-2 key answers `approval_not_accepted_yet` and nothing is sent. Turn it on only once the runtime and the control plane refuse operation-bound tokens as bearers. Mutable. |
 | `ui_audience`, `ui_client_id` | audience, OAuth client | What the web front asks privasys.id for. On dev, `privasys-platform-test` for both, so dev and production sign-ins never share a client or an audience. Empty: the built-in `privasys-platform` client and the sign-in default audience. Mutable. |
 | `embeddings_base_url`, `embeddings_model`, `embeddings_dependency`, `embeddings_allow_debug` | | The confidential-AI fleet used for semantic indexing, reached over pinned mutual RA-TLS; `embeddings_dependency` is the canonical dependency-set JSON pinning the fleet's measurement and code digest. The fleet identifies Drive by its attested client certificate (the fleet's allowed-callers policy names Drive's app id and code digest), so no bearer is needed. |
 | `embeddings_api_key` | | Optional bearer for an off-platform embeddings endpoint only. Leave empty on the fleet: the attested dial is the credential. |
@@ -122,6 +120,16 @@ exportable to the owner only. The key's policy pins the Drive image
 digest: a redeploy with a new digest is refused by the vaults until the
 owner has re-approved it (wallet sign-in for a sovereign user, the
 `approve_org_mek_measurement` tool for an escrowed instance).
+
+The approval is always an `update_policy_from` bound to the exact new policy, the policy it replaces, the policy version and the constellation's members; Drive sends no other form of rule change, and refuses to build one if any vault of the key does not list `update-policy-from-v1`. It is built from the key's policy as Drive recorded it while it could still open the key, so a key with no record answers `restage_needed`.
+
+For `MEK_org` the org key owner approves in two calls:
+
+1. Call `approve_org_mek_measurement` with a fresh key-creation grant (`{"grant": "..."}`). It answers 409 `owner_approval_required` with `approval`, the request to approve.
+2. Send `approval` to privasys.id's `POST /fido2/vault-approval/begin` with the org key owner's own session and approve the card in the Privasys Wallet.
+3. Call the tool again with the same grant and the approval token: `{"grant": "...", "approval_token": "..."}`. Drive sends the update with the approval token alone (the caller's bearer never reaches the vaults), then reads the new policy back and records it on `org_mek_ref` (`policy_recorded` in the answer).
+
+`move_needed` means the org key takes no bound approvals and `restage_needed` that its policy is not on record: in both cases provision a new org key with `provision_org_mek` and configure it.
 
 ## 6. Object backend
 

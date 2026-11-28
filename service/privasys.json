@@ -960,13 +960,21 @@
             "name": "approve_org_mek_measurement",
             "title": "Approve the app's new measurement for MEK_org (escrowed mode)",
             "endpoint": "/tools/approve_org_mek_measurement",
-            "description": "Instance operator's measurement approval after an app upgrade: replaces the TEE profile pinned on MEK_org with the app's current attested profile, carried in a fresh key-creation grant. The vault authorises the update against the caller's bearer as the org key's owner, so only the instance operator can approve. Per-tenant keys are approved by each data owner at re-arm instead.",
+            "description": "The org key owner's measurement approval after an app upgrade, in two calls. Call it with a fresh key-creation grant: it answers 409 owner_approval_required with `approval`, the update_policy_from request that adds the app's current attested profile to MEK_org's policy. Send that body to privasys.id's POST /fido2/vault-approval/begin with the org key owner's own session, approve it in the Privasys Wallet, then call again with the same grant and the approval token as approval_token. The approval token, bound to that exact policy update, is the only authority sent to the vaults; the caller's bearer never is. Other answers: restage_needed (the org key's policy is not on record) and move_needed (the org key takes no bound approvals) both mean a new org key must be provisioned; approval_not_accepted_yet means accept_approval_tokens is off in the configuration. Per-tenant keys are approved by each data owner at re-arm instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "grant": {
                         "type": "string",
                         "description": "A fresh IdP-signed key-creation grant; its policy carries the app's current attested profile."
+                    },
+                    "approval_token": {
+                        "type": "string",
+                        "description": "Second call only: the vault-approval token the wallet approval returned for the `approval` request of the first call."
+                    },
+                    "attestation_token": {
+                        "type": "string",
+                        "description": "Optional aud=attestation-server bearer for the vaults' quote verification, when Drive's own has expired."
                     }
                 },
                 "required": [

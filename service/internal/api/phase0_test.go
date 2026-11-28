@@ -221,15 +221,9 @@ type fakeMEKs struct {
 	mek     []byte
 	loadErr error // when set, Load fails (simulates a stale attestation token)
 
-	// refreshed records RefreshTees calls (grant, bearer); when
-	// clearOnRefresh is set, a successful refresh clears loadErr — the
-	// measurement-approval self-heal.
-	refreshed      [][2]string
-	refreshErr     error
+	// clearOnRefresh: a successful measurement approval (RefreshTeesV2 on a
+	// wrapping fake) clears loadErr, the measurement-approval self-heal.
 	clearOnRefresh bool
-	// owner, when set, is the only bearer the vault accepts as the key's
-	// owner; any other is refused (Drive's own per-app subject).
-	owner string
 
 	// regenerated records Regenerate results (the new handles); regenErr
 	// makes Regenerate fail (rotation must then be skipped silently).
@@ -267,20 +261,6 @@ func (f *fakeMEKs) Regenerate(_ context.Context, ref vaultmek.Ref, b vaultmek.Bu
 		AttServer: b.AttServer, AttToken: b.AttToken, Threshold: b.Threshold,
 		RotatedAt: time.Now().Unix(),
 	}, nil
-}
-
-func (f *fakeMEKs) RefreshTees(_ context.Context, _ vaultmek.Ref, grant, bearer string) error {
-	if f.refreshErr != nil {
-		return f.refreshErr
-	}
-	if f.owner != "" && bearer != f.owner {
-		return errors.New("vault error: caller is not the key owner")
-	}
-	f.refreshed = append(f.refreshed, [2]string{grant, bearer})
-	if f.clearOnRefresh {
-		f.loadErr = nil
-	}
-	return nil
 }
 
 // Unwrap fakes the vault by XORing with a fixed pad (deterministic,
@@ -345,16 +325,15 @@ func TestTenantKeySwitchRewrapsContent(t *testing.T) {
 	}
 }
 
-// TestMeasurementApprovalOnRearm proves the upgrade self-heal: when the
-// vault refuses the enclave's identity against the key's principals (an
-// app upgrade the data owner has not approved), a re-arm carrying a
-// fresh grant approves the new measurement with the owner's bearer and
-// loads the key in one round trip. Without a grant the caller gets a
-// distinct 409 so the wallet knows to fetch one; a non-principal
-// failure must NOT trigger an approval.
+// TestMeasurementApprovalOnRearm: when the vault refuses the enclave's
+// identity against the key's principals (an app upgrade the data owner has
+// not approved), a re-arm without a grant gets a distinct 409 so the wallet
+// knows to fetch one; a key with no binding-2 plan is never approved in
+// place; and a non-principal failure must NOT trigger an approval. The
+// binding-2 two-step is TestBindingV2TwoStep.
 func TestMeasurementApprovalOnRearm(t *testing.T) {
 	mek := sha256.Sum256([]byte("vault-held-tenant-mek"))
-	fake := &fakeMEKs{mek: mek[:], clearOnRefresh: true}
+	fake := &v2MEKs{fakeMEKs: &fakeMEKs{mek: mek[:], clearOnRefresh: true}}
 	ts := newFullServer(t, func(s *Server) { s.MEKs = fake })
 
 	_, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant", devAuth, "")
@@ -374,7 +353,7 @@ func TestMeasurementApprovalOnRearm(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "measurement_approval_required") {
 		t.Fatalf("grantless re-arm: want 409 measurement_approval_required, got %d %s", resp.StatusCode, body)
 	}
-	if len(fake.refreshed) != 0 {
+	if len(fake.v2sent) != 0 {
 		t.Fatal("approval must not run without a grant")
 	}
 
@@ -391,31 +370,31 @@ func TestMeasurementApprovalOnRearm(t *testing.T) {
 			t.Fatalf("v1 key: %d %s", resp.StatusCode, body)
 		}
 	}
-	if len(fake.refreshed) != 0 {
+	if len(fake.v2sent) != 0 {
 		t.Fatal("a v1 update was sent")
 	}
 
 	// owner_token (a platform token in the body) is refused outright: an
 	// app never receives a platform token.
 	fake.loadErr = errors.New("vaultmek: only 0/2 shares recovered: vault error: caller is not in policy.principals")
-	before := len(fake.refreshed)
+	before := len(fake.v2sent)
 	resp, body = doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, `{"grant":"g3","owner_token":"platform-token"}`)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("owner_token: want 400, got %d %s", resp.StatusCode, body)
 	}
-	if len(fake.refreshed) != before {
+	if len(fake.v2sent) != before {
 		t.Fatal("an approval ran with owner_token")
 	}
 
 	// A non-principal failure (stale token, vault down) must not
 	// trigger an approval attempt.
-	approvals := len(fake.refreshed)
+	approvals := len(fake.v2sent)
 	fake.loadErr = errors.New("vaultmek: dial v1:1: connection refused")
 	resp, _ = doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, `{"grant":"g2"}`)
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("transport failure: want 502, got %d", resp.StatusCode)
 	}
-	if len(fake.refreshed) != approvals {
+	if len(fake.v2sent) != approvals {
 		t.Fatal("approval ran on a non-principal failure")
 	}
 }

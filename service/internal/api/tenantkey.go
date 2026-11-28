@@ -22,10 +22,6 @@ type MEKProvider interface {
 	Provision(ctx context.Context, b vaultmek.Bundle) (vaultmek.Ref, error)
 	Load(ctx context.Context, ref vaultmek.Ref) ([]byte, error)
 	Unwrap(ctx context.Context, ref vaultmek.Ref, ciphertext, iv []byte) ([]byte, error)
-	// RefreshTees is the data owner's measurement approval: replace the
-	// key's pinned TEE profile with the grant's (the app's current
-	// measurement), authenticated as the key owner.
-	RefreshTees(ctx context.Context, ref vaultmek.Ref, grant, ownerBearer string) error
 	// Regenerate re-creates the tenant's key (same material) at the next
 	// handle generation under a fresh grant — the renewal for the vault's
 	// fixed expires_at, and the ride off a retiring constellation.
