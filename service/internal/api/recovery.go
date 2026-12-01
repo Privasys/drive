@@ -73,6 +73,55 @@ func (s *Server) ceremonyBinding(rid, digestHex, nonce string, exp int64) string
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+// recoveryTargetDomain versions the v2 target (formats §16.1).
+const recoveryTargetDomain = "privasys-drive-recovery/v2"
+
+// recoveryTarget is the v2 target: it binds what the recovery installs, a
+// tenant-wide READ grant for the grantee for ttl_seconds, as well as the
+// recovery, the tenant and the reason. Every value comes from Drive's own
+// record. The reason is free text and enters the hash only.
+func recoveryTarget(rec *store.Recovery) string {
+	input := fmt.Sprintf("%s\n%s\n%s\n%s\nread\n%d\n%s",
+		recoveryTargetDomain, rec.ID, rec.TenantID, rec.GranteeSub, rec.TTLSeconds, rec.Reason)
+	sum := sha256.Sum256([]byte(input))
+	return hex.EncodeToString(sum[:])
+}
+
+// recoveryApprovalText is the v2 approval text for one approver (formats
+// §16): the vault approval text with no vaults (member count 0), operation
+// app_recovery, policy version 0. Every line is built from Drive's record or
+// the verified token, and a line that is empty or holds a line break is
+// refused, so no value can add or shift a line.
+func recoveryApprovalText(appIDHex string, rec *store.Recovery, sub, nonce string, exp int64) (string, error) {
+	for name, v := range map[string]string{
+		"app id": appIDHex, "recovery id": rec.ID, "tenant id": rec.TenantID,
+		"grantee": rec.GranteeSub, "approver": sub, "nonce": nonce,
+	} {
+		if v == "" || strings.ContainsAny(v, "\r\n") {
+			return "", fmt.Errorf("recovery approval: the %s is empty or holds a line break", name)
+		}
+	}
+	if exp <= 0 {
+		return "", errors.New("recovery approval: no expiry")
+	}
+	return strings.Join([]string{
+		"privasys-vault-approval/v2", "0", "app_recovery",
+		"app:" + appIDHex + ":recover:" + rec.ID,
+		recoveryTarget(rec), "0", "oidc:0:" + sub, "-", nonce,
+		fmt.Sprintf("%d", exp),
+	}, "\n"), nil
+}
+
+// recoveryBindingV2 is the vault_op a v2 approval carries: b64u(SHA-256(text)).
+func recoveryBindingV2(appIDHex string, rec *store.Recovery, sub, nonce string, exp int64) (string, error) {
+	text, err := recoveryApprovalText(appIDHex, rec, sub, nonce, exp)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(text))
+	return base64.RawURLEncoding.EncodeToString(sum[:]), nil
+}
+
 // recoveryVerifier lazily builds one JWKS verifier per configured
 // recovery issuer (the org's IdP is not necessarily privasys.id).
 func (s *Server) recoveryVerifier(issuer string) oidc.Verifier {
@@ -123,8 +172,16 @@ func (s *Server) verifyRecoveryApproval(ctx context.Context, pol *config.Recover
 		if vaultOp == "" || nonce == "" || expf == 0 {
 			return "", "", errors.New("approval token is missing the operation binding")
 		}
-		if want := s.ceremonyBinding(rec.ID, digestHex, nonce, int64(expf)); vaultOp != want {
-			return "", "", errors.New("approval is bound to a different operation")
+		// Both forms are accepted until privasys.id issues only v2: the v1
+		// binding, or the v2 approval text for this approver.
+		if vaultOp != s.ceremonyBinding(rec.ID, digestHex, nonce, int64(expf)) {
+			v2, berr := recoveryBindingV2(s.Platform.AppIDHex(), rec, id.Sub, nonce, int64(expf))
+			if berr != nil {
+				return "", "", berr
+			}
+			if vaultOp != v2 {
+				return "", "", errors.New("approval is bound to a different operation")
+			}
 		}
 		// The binding is single-use: one ceremony, one approval.
 		return id.Sub, "op:" + vaultOp, nil
@@ -336,5 +393,9 @@ func (s *Server) recoveryStatus(ctx context.Context, p *Principal, tenantID, rec
 		"expires_at":      rec.ExpiresAt,
 		"ceremony_handle": s.ceremonyHandle(rec.ID),
 		"digest_hex":      recoveryDigest(rec.ID, rec.TenantID, rec.GranteeSub, rec.Reason),
+		// The v2 approval (formats §16): operation app_recovery on
+		// ceremony_handle, this target, policy version 0.
+		"target":         recoveryTarget(rec),
+		"policy_version": 0,
 	}, http.StatusOK, nil
 }
