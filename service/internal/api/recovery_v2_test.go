@@ -129,6 +129,7 @@ func TestRecoveryRequestRefusesUnshowableReason(t *testing.T) {
 		"reason with a CR":         {"legal hold\r42", "rescuer"},
 		"reason of 501 bytes":      {strings.Repeat("a", 501), "rescuer"},
 		"grantee with a line":      {"legal hold 42", "rescuer\nother"},
+		"grantee of 257 bytes":     {"legal hold 42", strings.Repeat("g", 257)},
 	} {
 		if code := file(c[0], c[1]); code != http.StatusBadRequest {
 			t.Errorf("%s: want 400, got %d", name, code)
@@ -136,5 +137,8 @@ func TestRecoveryRequestRefusesUnshowableReason(t *testing.T) {
 	}
 	if code := file(strings.Repeat("a", 500), "rescuer"); code != http.StatusOK {
 		t.Fatalf("a 500-byte one-line reason: want 200, got %d", code)
+	}
+	if code := file("legal hold 43", strings.Repeat("g", 256)); code != http.StatusOK {
+		t.Fatalf("a 256-byte grantee: want 200, got %d", code)
 	}
 }

@@ -53,6 +53,10 @@ const recoveryRequestWindow = 24 * time.Hour
 // show on a recovery card.
 const maxRecoveryReasonBytes = 500
 
+// maxRecoveryGranteeBytes is the longest grantee subject privasys.id takes
+// on a recovery approval.
+const maxRecoveryGranteeBytes = 256
+
 // recoveryDigest is the operation digest approvals bind: it commits to
 // the recovery id, tenant, grantee and reason, so an approval cannot be
 // replayed for a different recovery or a doctored grantee.
@@ -226,8 +230,8 @@ func (s *Server) requestRecovery(ctx context.Context, p *Principal, tenantID, re
 	if strings.ContainsAny(reason, "\r\n") || len(reason) > maxRecoveryReasonBytes {
 		return nil, http.StatusBadRequest, fmt.Errorf("reason must be one line of at most %d bytes", maxRecoveryReasonBytes)
 	}
-	if strings.ContainsAny(granteeSub, "\r\n") {
-		return nil, http.StatusBadRequest, errors.New("grantee_sub must not hold a line break")
+	if strings.ContainsAny(granteeSub, "\r\n") || len(granteeSub) > maxRecoveryGranteeBytes {
+		return nil, http.StatusBadRequest, fmt.Errorf("grantee_sub must be one line of at most %d bytes", maxRecoveryGranteeBytes)
 	}
 	if ttlSeconds <= 0 {
 		ttlSeconds = 24 * 3600
