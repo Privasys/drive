@@ -25,8 +25,8 @@ defaults:
 env:
   # The go.mod replace-directive targets; keep in lockstep with the
   # ARGs in service/Dockerfile.
-  RA_TLS_CLIENTS_REF: a5c458d7601eb88ff4eec357037a9421294d8619
-  ENCLAVE_VAULTS_CLIENT_REF: d3aab925133c9a5d99391b03e92601943a4dff71
+  RA_TLS_CLIENTS_REF: e8d5041fa00d5aed5de5b535fdd73190c66a56ba
+  ENCLAVE_VAULTS_CLIENT_REF: ef6a5cf3ab82cdc577031ec3be52c60bb08bf728
 
 jobs:
   test:

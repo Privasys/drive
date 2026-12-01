@@ -2,19 +2,18 @@ package vaultmek
 
 import (
 	"context"
-	"crypto/tls"
 	"strings"
 
 	"enclave-os-mini/clients/go/ratls"
 )
 
-// ManagerMinter holds this app's manager-minted RA-TLS v2 client identity
-// and produces its evidence on demand. The measured manager is the
-// platform's sole identity minter: a certificate it stamps with this app's
-// id (OID 4.1) is trustworthy by construction, and the vault authorises the
-// app by that id. The identity carries no evidence; a quote committing to
-// its key is produced per connection (mutual RA-TLS v2) or per control-plane
-// call (header flow), so the certificate itself can be long-lived.
+// ManagerMinter is this app's manager-held RA-TLS v2 client identity. The
+// measured manager is the platform's sole identity minter and keeps the
+// identity key: it makes the app's vault connections with it (Connect) and
+// quotes it for control-plane calls (header flow). The app never holds the
+// key, so only the manager can make a certificate for it, and a certificate
+// it stamps with this app's id (OID 4.1) is trustworthy by construction; the
+// vault authorises the app by that id.
 type ManagerMinter struct {
 	id *ratls.EgressIdentity
 }
@@ -33,17 +32,12 @@ func managerBase(managerURL string) string {
 	return strings.TrimSuffix(strings.TrimSuffix(managerURL, "/"), "/api/v1/vault-identity")
 }
 
-// GetClientCertificate returns the TLS GetClientCertificate callback: the
-// cached manager-minted identity. Evidence for it is produced per connection
-// by ClientEvidence.
-func (m *ManagerMinter) GetClientCertificate() func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-	return m.id.GetClientCertificate
-}
-
-// ClientEvidence quotes the presented identity for one connection when the
-// vault requires it (client_evidence: required).
-func (m *ManagerMinter) ClientEvidence() ratls.ClientEvidenceSource {
-	return m.id.ClientEvidence
+// Connect returns the vault client's dial: the manager makes the connection
+// with this app's identity and quotes it when the vault requires client
+// evidence (EgressIdentity.ConnectCompat; the old flow only on a host before
+// Enclave OS Virtual tdx-v0.2.157).
+func (m *ManagerMinter) Connect() func(host string, port int, opts *ratls.Options) (*ratls.Client, error) {
+	return m.id.ConnectCompat
 }
 
 // headerIdentity returns the identity leaf (DER) and a quote proving it for

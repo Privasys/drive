@@ -235,10 +235,9 @@ func (c *Client) dialWith(ctx context.Context, endpoint, mrenclaveHex, attServer
 		return nil, err
 	}
 	opts := vsdk.DialOptions{
-		GetClientCertificate: c.minter.GetClientCertificate(),
-		ClientEvidence:       c.minter.ClientEvidence(),
-		VaultPolicy:          pol,
-		BindingMembers:       members,
+		Connect:        c.minter.Connect(),
+		VaultPolicy:    pol,
+		BindingMembers: members,
 	}
 	if bearer != "" {
 		opts.AuthToken = vsdk.StaticToken(bearer)

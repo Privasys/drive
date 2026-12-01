@@ -32,6 +32,19 @@ import (
 // off platform (no manager to mint from), which leaves the dial server-auth
 // only: a callee that does NOT require a client identity still accepts it,
 // and one that DOES rejects the handshake, the correct fail-closed outcome.
+// connect makes an attested connection. On the platform the container's
+// manager makes it with the container's identity
+// (EgressIdentity.ConnectCompat; the old flow only on a host before Enclave OS
+// Virtual tdx-v0.2.157), so the container never holds the identity key, whose
+// evidence binds the key and not the certificate's app id and code hash. Off
+// platform it is server-auth only.
+func connect(id *ratls.EgressIdentity, host string, port int, opts *ratls.Options) (*ratls.Client, error) {
+	if id != nil {
+		return id.ConnectCompat(host, port, opts)
+	}
+	return ratls.Connect(host, port, opts)
+}
+
 func egressIdentity() *ratls.EgressIdentity {
 	mgrURL := os.Getenv("PRIVASYS_MANAGER_URL")
 	if mgrURL == "" {
@@ -102,13 +115,10 @@ func NewHTTPClient(set ratls.DependencySet, creds CredentialSource, allowDebugIm
 			ServerName: host,
 			Timeout:    15 * time.Second,
 		}
-		if id != nil {
-			// Mutual leg: present our manager-minted identity, quoted for this
-			// connection when the callee requires it (ingress mutual RA-TLS).
-			opts.GetClientCertificate = id.GetClientCertificate
-			opts.ClientEvidence = id.ClientEvidence
-		}
-		cli, err := ratls.Connect(host, port, opts)
+		// Mutual leg: on the platform the manager makes the connection with
+		// our identity, quoted for it when the callee requires it (ingress
+		// mutual RA-TLS).
+		cli, err := connect(id, host, port, opts)
 		if err != nil {
 			return nil, fmt.Errorf("deptls: %w", err)
 		}
@@ -129,7 +139,7 @@ func NewHTTPClient(set ratls.DependencySet, creds CredentialSource, allowDebugIm
 			cli.Close()
 			return nil, err
 		}
-		return cli.Conn(), nil
+		return cli.NetConn(), nil
 	}
 	// Verified connections are pooled (verify once per channel) and retired
 	// inside the peer's verdict window, or on its lapsed-verdict refusal
@@ -187,11 +197,7 @@ func NewIdentityHTTPClient(appIDHex, imageDigestHex string, creds CredentialSour
 			return nil, fmt.Errorf("deptls: attestation credentials: %w", err)
 		}
 		opts := &ratls.Options{ServerName: host, Timeout: 15 * time.Second}
-		if id != nil {
-			opts.GetClientCertificate = id.GetClientCertificate
-			opts.ClientEvidence = id.ClientEvidence
-		}
-		cli, err := ratls.Connect(host, port, opts)
+		cli, err := connect(id, host, port, opts)
 		if err != nil {
 			return nil, fmt.Errorf("deptls: %w", err)
 		}
@@ -208,7 +214,7 @@ func NewIdentityHTTPClient(appIDHex, imageDigestHex string, creds CredentialSour
 			cli.Close()
 			return nil, err
 		}
-		return cli.Conn(), nil
+		return cli.NetConn(), nil
 	}
 	return &http.Client{
 		Transport: newVerdictTransport(&http.Transport{
