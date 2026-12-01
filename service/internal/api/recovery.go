@@ -49,6 +49,10 @@ const ceremonyBindingDomain = "privasys-vault-approval/v1"
 // approvals before it lapses.
 const recoveryRequestWindow = 24 * time.Hour
 
+// maxRecoveryReasonBytes is the longest reason privasys.id and the wallet
+// show on a recovery card.
+const maxRecoveryReasonBytes = 500
+
 // recoveryDigest is the operation digest approvals bind: it commits to
 // the recovery id, tenant, grantee and reason, so an approval cannot be
 // replayed for a different recovery or a doctored grantee.
@@ -215,6 +219,15 @@ func (s *Server) requestRecovery(ctx context.Context, p *Principal, tenantID, re
 	}
 	if reason == "" || granteeSub == "" {
 		return nil, http.StatusBadRequest, errors.New("reason and grantee_sub are required")
+	}
+	// The approver's card shows the reason as one line: privasys.id and the
+	// wallet refuse one that holds a line break or passes 500 bytes, so such
+	// a recovery could never be approved. Refuse it here, when it is filed.
+	if strings.ContainsAny(reason, "\r\n") || len(reason) > maxRecoveryReasonBytes {
+		return nil, http.StatusBadRequest, fmt.Errorf("reason must be one line of at most %d bytes", maxRecoveryReasonBytes)
+	}
+	if strings.ContainsAny(granteeSub, "\r\n") {
+		return nil, http.StatusBadRequest, errors.New("grantee_sub must not hold a line break")
 	}
 	if ttlSeconds <= 0 {
 		ttlSeconds = 24 * 3600

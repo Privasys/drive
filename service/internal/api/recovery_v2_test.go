@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -100,5 +102,39 @@ func TestRecoveryApprovalV2RefusesBadLines(t *testing.T) {
 	text, err := recoveryApprovalText(v.appID, &r, v.approver, v.nonce, v.exp)
 	if err != nil || strings.Contains(text, "line one") {
 		t.Fatalf("free-text reason: %v %q", err, text)
+	}
+}
+
+// A reason the approver's card cannot show (a line break, or more than 500
+// bytes) is refused when the recovery is filed, as is a grantee with a line
+// break; a one-line reason of exactly 500 bytes is filed.
+func TestRecoveryRequestRefusesUnshowableReason(t *testing.T) {
+	url, _ := escrowedServer(t,
+		`{"issuer":"https://acme.example","quorum":1,"approvers":["appr-a"],"requesters":["req-1"]}`)
+	_, body := doJSON(t, "POST", url+"/v1/me/tenant", devAuth, "")
+	var tenant struct{ ID string }
+	_ = json.Unmarshal(body, &tenant)
+	resp, body := doJSON(t, "POST", url+"/v1/me/tenant/key", devAuth,
+		`{"grant":"g","handle":"h","constellation":{"endpoints":["v:1"],"mrenclave":"00","attestation_server":"as","threshold":1}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("provision: %d %s", resp.StatusCode, body)
+	}
+	file := func(reason, grantee string) int {
+		b, _ := json.Marshal(map[string]any{"tenant_id": tenant.ID, "reason": reason, "grantee_sub": grantee, "ttl_seconds": 3600})
+		resp, _ := doJSON(t, "POST", url+"/tools/request_recovery", "Bearer dev:req-1:rq@x", string(b))
+		return resp.StatusCode
+	}
+	for name, c := range map[string][2]string{
+		"reason with a line break": {"legal hold\n42", "rescuer"},
+		"reason with a CR":         {"legal hold\r42", "rescuer"},
+		"reason of 501 bytes":      {strings.Repeat("a", 501), "rescuer"},
+		"grantee with a line":      {"legal hold 42", "rescuer\nother"},
+	} {
+		if code := file(c[0], c[1]); code != http.StatusBadRequest {
+			t.Errorf("%s: want 400, got %d", name, code)
+		}
+	}
+	if code := file(strings.Repeat("a", 500), "rescuer"); code != http.StatusOK {
+		t.Fatalf("a 500-byte one-line reason: want 200, got %d", code)
 	}
 }
