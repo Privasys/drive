@@ -58,11 +58,6 @@ var errNoPayer = errors.New("requiring paid attributes needs a platform bearer t
 // live from the platform rather than mirrored here, so an attribute
 // published by a new provider is offerable without a Drive release.
 func (s *Server) handleAttributeCatalogue(w http.ResponseWriter, r *http.Request, p *Principal) {
-	p, err := s.withHolderToken(r, p)
-	if err != nil {
-		writeMarketError(w, err)
-		return
-	}
 	m, err := s.marketFor(p)
 	if err != nil {
 		writeMarketError(w, err)
@@ -80,11 +75,6 @@ func (s *Server) handleAttributeCatalogue(w http.ResponseWriter, r *http.Request
 // before the share exists. The figure comes from the same resolution the
 // reservation will use, so what the sharer is shown is what they pay.
 func (s *Server) handleAttributeQuote(w http.ResponseWriter, r *http.Request, p *Principal) {
-	p, err := s.withHolderToken(r, p)
-	if err != nil {
-		writeMarketError(w, err)
-		return
-	}
 	m, err := s.marketFor(p)
 	if err != nil {
 		writeMarketError(w, err)
@@ -106,58 +96,33 @@ func (s *Server) handleAttributeQuote(w http.ResponseWriter, r *http.Request, p 
 }
 
 // handleAttributeOffer tells the sharer's dialog, before anything is
-// chosen, whether this Drive can sell them a paid attribute, with the
-// prices when it can. It answers 200 either way: "not here" is an answer,
-// and the dialog hides what cannot be bought rather than letting the
-// share fail after the click.
-func (s *Server) handleAttributeOffer(w http.ResponseWriter, r *http.Request, p *Principal) {
-	p, err := s.withHolderToken(r, p)
-	if err != nil {
-		writeMarketError(w, err)
-		return
-	}
+// chosen, whether a link here can require a paid attribute, which OAuth
+// client its payment must be bound to, and what that client's sign-in may
+// ask a visitor for at all. The prices are the platform's own: the dialog
+// reads them there with the sharer's session, as it authorises the payment
+// (linkfunding.go). It answers 200 either way: "not here" is an answer, and
+// the dialog hides what cannot be bought rather than letting the share fail
+// after the click.
+func (s *Server) handleAttributeOffer(w http.ResponseWriter, r *http.Request, _ *Principal) {
 	out := map[string]any{}
-	// What the visitor's sign-in may ask for at all: the IdP keeps from the
-	// wallet any key outside the client's registration, so offering one
-	// would make a link nobody can satisfy. Omitted when unknown, and the
-	// dialog then offers everything, as before.
-	if cfg := s.CurrentConfig(); cfg != nil && cfg.OIDCClientID != "" {
-		if allowed, aerr := clientAllowlist(r.Context(), cfg.OIDCClientID); aerr == nil {
+	cfg := s.CurrentConfig()
+	// The IdP keeps from the wallet any key outside the client's
+	// registration, so offering one would make a link nobody can satisfy.
+	// Omitted when unknown, and the dialog then offers everything.
+	if cfg != nil && cfg.OIDCClientID != "" {
+		if allowed, err := clientAllowlist(r.Context(), cfg.OIDCClientID); err == nil {
 			out["allowed"] = allowed
 		} else {
-			log.Printf("attributes: allowlist for %s: %v", cfg.OIDCClientID, aerr)
+			log.Printf("attributes: allowlist for %s: %v", cfg.OIDCClientID, err)
 		}
-	}
-	m, err := s.marketFor(p)
-	if err == nil && s.AttrRef == nil {
-		err = errNoReferential
 	}
 	switch {
-	case errors.Is(err, errNoMarket):
+	case s.marketClient() == nil:
 		out["paid"], out["reason"] = false, "no_marketplace"
-	case errors.Is(err, errNoPayer):
-		out["paid"], out["reason"] = false, "no_payer"
-	case errors.Is(err, errNoReferential):
+	case s.AttrRef == nil:
 		out["paid"], out["reason"] = false, "no_referential"
 	default:
-		attrs, err := m.Catalogue(r.Context(), p.Bearer)
-		if err != nil {
-			writeMarketError(w, err)
-			return
-		}
-		out["paid"], out["attributes"] = true, attrs
-		// Certified attributes this marketplace does not sell (a registry
-		// seeded with only some of them): a link requiring one would be
-		// refused at creation, so the dialog leaves them out.
-		if ref, rerr := s.AttrRef.Load(r.Context()); rerr == nil {
-			sold := make(map[string]bool, len(attrs))
-			for _, a := range attrs {
-				sold[a.Key] = true
-			}
-			if unsold := ref.Unsold(func(k string) bool { return sold[k] }); len(unsold) > 0 {
-				out["unsold"] = unsold
-			}
-		}
+		out["paid"], out["client_id"] = true, cfg.OIDCClientID
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -187,39 +152,6 @@ var clientAllowlist = func(ctx context.Context, clientID string) ([]string, erro
 		return nil, err
 	}
 	return body.RequiredAttributes, nil
-}
-
-// errHolderToken refuses a holder token that is not the session's own.
-var errHolderToken = errors.New("the token in " + holderTokenHeader + " is not yours or not valid")
-
-// withHolderToken lends a sealed-session caller their own token. The
-// browser reaches Drive over a sealed session, which carries an identity
-// but no token, so it sends the holder's own in X-Holder-Token, as app
-// folders do; it is verified like a bearer and must name the session's
-// subject. A sharer needs it to be charged for a paid attribute, a visitor
-// to prove one (the proven claim is in the token). Without one the
-// principal is returned as it came: no payer, nothing proven.
-func (s *Server) withHolderToken(r *http.Request, p *Principal) (*Principal, error) {
-	if p.Bearer != "" || p.Via != viaSealed {
-		return p, nil
-	}
-	tok := strings.TrimSpace(r.Header.Get(holderTokenHeader))
-	if tok == "" {
-		return p, nil
-	}
-	if isPlatformToken(tok) {
-		return nil, errHolderToken
-	}
-	id, err := s.Verifier.Verify(r.Context(), tok)
-	if err != nil || id == nil || id.Sub != p.Sub || (s.Revoked != nil && s.Revoked.Has(id.SID)) {
-		return nil, errHolderToken
-	}
-	q := *p
-	q.Bearer = tok
-	// The verified token carries the claims a proven attribute is read from;
-	// the relay-asserted identity carries none.
-	q.ID = id
-	return &q, nil
 }
 
 // marketFor returns the marketplace client for a caller who can pay,
@@ -256,8 +188,8 @@ func writeMarketError(w http.ResponseWriter, err error) {
 		http.Error(w, se.Body, se.Status)
 		return
 	}
-	if errors.Is(err, errHolderToken) {
-		httpError(w, http.StatusUnauthorized, err)
+	if errors.Is(err, errGrantTaken) {
+		httpError(w, http.StatusConflict, err)
 		return
 	}
 	var ce *choiceError

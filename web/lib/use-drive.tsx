@@ -129,8 +129,8 @@ interface DriveContextValue {
     /**
      * The holder's own token for Drive's audience (app:<drive id>), sent in
      * X-Holder-Token where Drive needs more than the sub the sealed session
-     * asserts: a sharer's payment, a visitor's proven attributes. Never the
-     * page's platform session token: an app is never given one.
+     * asserts (app folders). Never the page's platform session token: an app
+     * is never given one.
      */
     holderToken: string | undefined;
 }

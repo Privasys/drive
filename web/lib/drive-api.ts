@@ -21,6 +21,7 @@ import {
     REQUEST_TIMEOUT_MS,
     TRANSFER_TIMEOUT_MS
 } from '@privasys/drive-client';
+import type { LinkPayment } from './attribute-market';
 import { RUNTIME } from './runtime-config';
 
 // The sealed-transport core and the file-upload helpers live in the shared
@@ -431,6 +432,8 @@ export interface ShareLink {
     one_off?: boolean;
     /** The most its paid attributes may cost the sharer in total, in credits. */
     spend_limit_credits?: number;
+    /** The payment behind its paid attributes, withdrawn when it is revoked. */
+    billing_grant?: string;
 }
 
 export interface CreatedLink {
@@ -452,9 +455,9 @@ export interface ResolvedLink {
     required_attributes?: string[];
     /**
      * The required attributes that must be PROVEN, in the same spelling as
-     * `required_attributes`. They come off the visitor's verified token, so
-     * nothing typed into this page can satisfy one and the enclave, not the
-     * browser, decides whether they are present.
+     * `required_attributes`. Each needs the proof the identity verifier
+     * signed, so nothing typed into this page can satisfy one and the
+     * enclave, not the browser, decides whether it holds.
      */
     paid_attributes?: string[];
     /**
@@ -466,12 +469,6 @@ export interface ResolvedLink {
      * those.
      */
     attribute_claims?: Record<string, string>;
-    /**
-     * The paid attributes this visitor has not proven yet. Only the enclave can
-     * tell a valid proof from a typed value, so the page lists these as missing
-     * alongside the ones it can check itself.
-     */
-    unproven_attributes?: string[];
     tenant_id: string;
     owner_name: string;
     already_granted: boolean;
@@ -500,11 +497,9 @@ export interface LinkRequest {
 }
 
 /**
- * Owner: mint a share link on a node. Secret is returned once.
- *
- * `holderToken` is the sharer's own token for Drive's audience, which a paid
- * attribute is charged to: the sealed session names the sharer but carries no
- * token, so it travels in X-Holder-Token. Never the platform session token.
+ * Owner: mint a share link on a node. Secret is returned once. `billing` is
+ * the payment the sharer authorised with the platform for the attributes that
+ * cost something (lib/attribute-market).
  */
 export function createLink(
     session: AppChannel,
@@ -516,7 +511,7 @@ export function createLink(
         requiredAttributes?: string[];
         expiresUnix?: number;
         label?: string;
-        holderToken?: string;
+        billing?: LinkPayment;
         /** "once" closes the link after it has let one person in. */
         uses?: 'once' | 'many';
         /** Cap on what a reusable link's paid attributes may cost, in credits. */
@@ -534,55 +529,36 @@ export function createLink(
             expires_unix: opts.expiresUnix,
             label: opts.label,
             uses: opts.uses,
-            spend_limit_credits: opts.spendLimitCredits
-        },
-        REQUEST_TIMEOUT_MS,
-        opts.holderToken ? holderHeaders(opts.holderToken) : undefined
+            spend_limit_credits: opts.spendLimitCredits,
+            billing: opts.billing
+        }
     );
 }
 
 /**
- * Whether this Drive can sell the sharer a paid attribute, asked before they
- * choose one. `prices` maps the marketplace key to credits when it can;
+ * Whether a link here can require a paid attribute, asked before the sharer
+ * chooses one. `clientID` is the sign-in client the payment is bound to;
  * `reason` says why not when it cannot.
  */
 export type AttributeOffer = (
-    | {
-          paid: true;
-          prices: Map<string, number>;
-          /** Certified attributes this marketplace does not sell: a link
-           * requiring one would be refused, so the dialog leaves them out. */
-          unsold: string[];
-      }
-    | { paid: false; reason: 'no_marketplace' | 'no_payer' | 'no_referential' }
+    | { paid: true; clientID: string }
+    | { paid: false; reason: 'no_marketplace' | 'no_referential' }
 ) & {
     /** What a visitor's sign-in may ask for at all (the sign-in client's
      * registration), when Drive could read it. */
     allowed?: string[];
 };
 
-export async function getAttributeOffer(session: AppChannel, holderToken?: string): Promise<AttributeOffer> {
+export async function getAttributeOffer(session: AppChannel): Promise<AttributeOffer> {
     const res = await json<{
         paid: boolean;
-        reason?: 'no_marketplace' | 'no_payer' | 'no_referential';
-        attributes?: { key?: string; price_credits?: number }[];
+        reason?: 'no_marketplace' | 'no_referential';
+        client_id?: string;
         allowed?: string[];
-        unsold?: string[];
-    }>(
-        session,
-        'GET',
-        '/v1/attributes/offer',
-        undefined,
-        REQUEST_TIMEOUT_MS,
-        holderToken ? holderHeaders(holderToken) : undefined
-    );
+    }>(session, 'GET', '/v1/attributes/offer');
     const allowed = Array.isArray(res.allowed) ? res.allowed : undefined;
-    if (!res.paid) return { paid: false, reason: res.reason ?? 'no_marketplace', allowed };
-    const prices = new Map<string, number>();
-    for (const a of res.attributes ?? []) {
-        if (a.key && typeof a.price_credits === 'number') prices.set(a.key, a.price_credits);
-    }
-    return { paid: true, prices, unsold: Array.isArray(res.unsold) ? res.unsold : [], allowed };
+    if (!res.paid || !res.client_id) return { paid: false, reason: res.reason ?? 'no_marketplace', allowed };
+    return { paid: true, clientID: res.client_id, allowed };
 }
 
 /** Owner: list a node's active links (no secrets). */
@@ -603,39 +579,23 @@ export async function listLinks(
 export function resolveLink(
     session: AppChannel,
     linkID: string,
-    secret: string,
-    holderToken?: string
+    secret: string
 ): Promise<ResolvedLink> {
-    // The visitor's own token lets the enclave say which paid attributes it
-    // has proven (see unproven_attributes).
-    return json<ResolvedLink>(
-        session,
-        'POST',
-        `/v1/links/${linkID}/resolve`,
-        { secret },
-        REQUEST_TIMEOUT_MS,
-        holderToken ? holderHeaders(holderToken) : undefined
-    );
+    return json<ResolvedLink>(session, 'POST', `/v1/links/${linkID}/resolve`, { secret });
 }
 
-/** Recipient: redeem a link. Open -> granted; restricted -> pending request. */
+/**
+ * Recipient: redeem a link. Open -> granted; restricted -> pending request.
+ * `attributes` is what the visitor disclosed, by the link's own key; a paid
+ * one's value is the signed proof, which the enclave verifies.
+ */
 export function redeemLink(
     session: AppChannel,
     linkID: string,
     secret: string,
-    attributes?: Record<string, string>,
-    holderToken?: string
+    attributes?: Record<string, string>
 ): Promise<RedeemResult> {
-    // The visitor's own token carries any attribute the link needs proven;
-    // the sealed session asserts only who they are.
-    return json<RedeemResult>(
-        session,
-        'POST',
-        `/v1/links/${linkID}/redeem`,
-        { secret, attributes },
-        REQUEST_TIMEOUT_MS,
-        holderToken ? holderHeaders(holderToken) : undefined
-    );
+    return json<RedeemResult>(session, 'POST', `/v1/links/${linkID}/redeem`, { secret, attributes });
 }
 
 /** What a link needs from its visitor before they sign in. */

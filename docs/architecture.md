@@ -90,13 +90,20 @@ What the instance sends to which fleet is disclosed in `/status`
     immediately.
   - `link` anonymous static link with URL fragment-secret. A
     `restricted` link may require attributes of its recipient. Those the
-    platform marketplace prices are *proven* (read from the recipient's
-    verified token, never from a form) and paid for by the **sharer**:
-    creating the link mints an attribute billing grant against the
-    sharer's own account, and `POST /v1/links/{id}/preview` hands the
-    grant id to the visitor's sign-in (`billing_grant` on `/authorize`).
-    A grant funds one sign-in; a link handed to a second person is
-    re-armed with `POST /v1/tenants/{t}/links/{id}/billing-grant`.
+    platform marketplace prices are *proven* and paid for by the
+    **sharer**. The sharer's browser authorises the payment with the
+    platform itself (a standing billing grant, bound to the sign-in
+    client) and creates the link with `billing: {grant_id, attributes}`:
+    the platform takes only its own tokens, which no app is ever given,
+    so Drive never holds anything that could charge the sharer. A grant
+    already on a link, whoever's, is refused. Revoking the link in the
+    web UI withdraws it. `POST /v1/links/{id}/preview` hands the grant id
+    to the visitor's sign-in (`billing_grant` on `/authorize`), and the
+    visitor's browser presents the identity verifier's signed proof in
+    the redeem request, where Drive verifies it: issuer, subject,
+    relying party, claim and expiry. A value typed into a form never
+    counts. `POST /v1/tenants/{t}/links/{id}/billing-grant` gives an
+    existing link a new payment.
     Assurance is a property of the attribute KEY (`given_name` and
     `given_name_id` are two requirements at two prices); the link
     records which claim proves each one when it is created and the

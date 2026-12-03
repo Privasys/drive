@@ -183,6 +183,16 @@ func (r *Repo) UpdateMeta(ctx context.Context, tenantID, id, meta string) error 
 	return nil
 }
 
+// LinkMetaMentions reports whether any share link's Meta, in any tenant and
+// revoked or not, contains s: for an identifier no link holds by accident.
+func (r *Repo) LinkMetaMentions(ctx context.Context, s string) (bool, error) {
+	var n int
+	err := r.DB.QueryRowContext(ctx, r.q(
+		`SELECT COUNT(*) FROM grants WHERE subject = ? AND meta LIKE ?`),
+		SubjectLink, "%"+s+"%").Scan(&n)
+	return n > 0, err
+}
+
 // Revoke marks a grant revoked. Idempotent.
 func (r *Repo) Revoke(ctx context.Context, tenantID, id string) error {
 	_, err := r.DB.ExecContext(ctx, r.q(

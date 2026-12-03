@@ -139,6 +139,9 @@ type Server struct {
 	// before configure.
 	marketMu sync.Mutex
 	market   *attrbilling.Client
+	// linkFundMu makes "no other link carries this billing grant" and
+	// storing the link that does one step (linkfunding.go).
+	linkFundMu sync.Mutex
 
 	// recVer caches per-issuer JWKS verifiers for recovery approvals.
 	recVerMu sync.Mutex
@@ -1500,8 +1503,9 @@ func (s *Server) handleRevokeGrant(w http.ResponseWriter, r *http.Request, p *Pr
 
 // withdrawLinkFunding revokes the standing billing grant of a link that was
 // just revoked, so the sharer's payment authorisation ends with the link.
-// Best effort: it needs the sharer's own token, and a link that no longer
-// exists cannot be previewed, so its grant is never handed out again anyway.
+// Best effort, and for a bearer caller only: the web UI withdraws the grant
+// itself, with the sharer's own session. A link that no longer exists cannot
+// be previewed, so its grant is never handed out again anyway.
 func (s *Server) withdrawLinkFunding(r *http.Request, p *Principal, tenantID, grantID string) {
 	g, err := s.Grants.Get(r.Context(), grantID)
 	if err != nil || g.TenantID != tenantID || g.Subject != grants.SubjectLink {
@@ -1511,15 +1515,14 @@ func (s *Server) withdrawLinkFunding(r *http.Request, p *Principal, tenantID, gr
 	if json.Unmarshal([]byte(g.Meta), &meta) != nil || !meta.BillingStanding || meta.BillingGrant == "" {
 		return
 	}
-	payer, err := s.withHolderToken(r, p)
-	if err != nil || payer.Bearer == "" {
+	if p.Bearer == "" {
 		return
 	}
 	m := s.marketClient()
 	if m == nil {
 		return
 	}
-	if err := m.Revoke(r.Context(), payer.Bearer, meta.BillingGrant); err != nil {
+	if err := m.Revoke(r.Context(), p.Bearer, meta.BillingGrant); err != nil {
 		log.Printf("links: withdrawing the funding of link %.8s: %v", grantID, err)
 	}
 }

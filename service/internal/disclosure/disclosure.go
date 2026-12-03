@@ -41,6 +41,13 @@ type Expect struct {
 	Audience string // the relying party it must be made for
 }
 
+// LooksLikeProof reports whether v has a proof's shape: a JWS followed by
+// "~". It decides nothing: only Verify does.
+func LooksLikeProof(v string) bool {
+	jws, _, ok := strings.Cut(v, "~")
+	return ok && strings.Count(jws, ".") == 2
+}
+
 // Verifier checks proofs against the keys their issuers publish.
 type Verifier struct {
 	Issuers []string

@@ -10,13 +10,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/Privasys/drive/service/internal/attrbilling"
+	"github.com/Privasys/drive/service/internal/attrref"
 	"github.com/Privasys/drive/service/internal/crypto"
+	"github.com/Privasys/drive/service/internal/disclosure"
 	"github.com/Privasys/drive/service/internal/grants"
 	"github.com/Privasys/drive/service/internal/store"
 )
@@ -103,6 +106,9 @@ type linkMeta struct {
 	// grant and are re-armed per visitor, as they always were.
 	BillingStanding   bool  `json:"billing_standing,omitempty"`
 	SpendLimitCredits int64 `json:"spend_limit_credits,omitempty"`
+	// PriorGrants are the billing grants this link carried before it was
+	// re-armed. Kept so that no other link can take one over (takeGrant).
+	PriorGrants []string `json:"prior_billing_grants,omitempty"`
 }
 
 const (
@@ -123,7 +129,6 @@ const (
 	billingUnavailable = "unavailable"
 )
 
-
 // --- Owner: create / list -------------------------------------------------
 
 type createLinkRequest struct {
@@ -139,6 +144,9 @@ type createLinkRequest struct {
 	// cost the sharer in total. Ignored for a one-off link, which pays for
 	// one visitor, and for a link that requires nothing paid.
 	SpendLimitCredits int64 `json:"spend_limit_credits,omitempty"`
+	// Billing is the payment the sharer authorised for the paid attributes
+	// (linkfunding.go).
+	Billing *linkFunding `json:"billing,omitempty"`
 }
 
 type createLinkResponse struct {
@@ -215,12 +223,13 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request, p *Pri
 	}
 	// Fund the disclosure before the link exists: a link whose attributes
 	// look required but cannot be proven is worse than no link at all.
-	payer, err := s.withHolderToken(r, p)
-	if err != nil {
-		writeMarketError(w, err)
-		return
+	if req.Billing != nil {
+		// Held until the link is stored, so two links cannot both take the
+		// same payment authorisation.
+		s.linkFundMu.Lock()
+		defer s.linkFundMu.Unlock()
 	}
-	state, err := s.armLinkBilling(r.Context(), payer, &meta)
+	state, err := s.armLinkBilling(r.Context(), p, &meta, req.Billing)
 	if err != nil {
 		writeMarketError(w, err)
 		return
@@ -268,18 +277,18 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request, p *Pri
 	})
 }
 
-// armLinkBilling prices the attributes the sharer chose and, when any of
-// them is billable, mints a billing grant against the SHARER's own
-// account, "the inviter pays". It reports the resulting billing state
-// and writes the grant into meta.
+// armLinkBilling settles how the link's paid attributes are funded, always
+// by the SHARER: "the inviter pays". The payment is the one their client
+// authorised and sent along (funding, see linkfunding.go), or, for a bearer
+// caller who sent none, a billing grant minted with that bearer. It reports
+// the resulting billing state and writes the grant into meta.
 //
 // The two ways it declines both leave nobody billed rather than moving
 // the charge somewhere nobody agreed to:
 //
-//   - No marketplace configured, or a sharer holding no platform token
-//     (the payer is resolved from the token, so a sealed-session sharer
-//     has no account to charge): the attributes stay self-asserted,
-//     exactly as restricted links worked before billing existed.
+//   - No marketplace configured, or a sharer who authorised no payment:
+//     the attributes stay self-asserted, exactly as restricted links
+//     worked before billing existed.
 //   - An attribute the catalogue does not price, such as the profile
 //     fields a sharer has always been able to ask for, is not billable
 //     and is left self-asserted rather than failing the share.
@@ -289,13 +298,19 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request, p *Pri
 // asked for a government-backed attribute on an instance that cannot buy
 // one: storing it would leave a requirement any typed value satisfies,
 // which is the opposite of what they asked for.
-func (s *Server) armLinkBilling(ctx context.Context, p *Principal, meta *linkMeta) (string, error) {
+func (s *Server) armLinkBilling(ctx context.Context, p *Principal, meta *linkMeta, funding *linkFunding) (string, error) {
 	meta.PaidAttrs, meta.ProvenAttrs = nil, nil
 	meta.BillingGrant, meta.BillingExpires, meta.BillingCredits = "", "", 0
 	if len(meta.Attrs) == 0 {
 		return "", nil
 	}
 	m := s.marketClient()
+	if funding != nil {
+		if m == nil {
+			return "", errNoMarket
+		}
+		return s.fundLink(ctx, meta, funding)
+	}
 	if m == nil || p.Bearer == "" {
 		if err := s.refuseUnbuyableAssurance(ctx, meta.Attrs, m != nil); err != nil {
 			return "", err
@@ -305,6 +320,9 @@ func (s *Server) armLinkBilling(ctx context.Context, p *Principal, meta *linkMet
 	ref, err := s.AttrRef.Load(ctx)
 	if err != nil {
 		return "", err
+	}
+	if !needsMarketplace(ref, meta.Attrs) {
+		return billingFree, nil
 	}
 	catalogue, err := m.Catalogue(ctx, p.Bearer)
 	if err != nil {
@@ -330,6 +348,19 @@ func (s *Server) armLinkBilling(ctx context.Context, p *Principal, meta *linkMet
 	meta.BillingExpires = grantExpiry(g)
 	meta.BillingCredits = g.QuotedCredits
 	return billingFunded, nil
+}
+
+// needsMarketplace reports whether any chosen attribute could be sold or
+// spelled by the marketplace. Plain profile fields never are, so a link
+// asking only for those needs no answer from it.
+func needsMarketplace(ref *attrref.Referential, chosen []string) bool {
+	for _, c := range chosen {
+		a, ok := ref.Lookup(strings.TrimSpace(c))
+		if !ok || a.GovBacked() || a.MarketplaceKey() != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // errNoReferential is the fail-closed answer to an instance that can bill
@@ -373,7 +404,7 @@ func (s *Server) refuseUnbuyableAssurance(ctx context.Context, chosen []string, 
 
 func whyNoPayer(haveMarket bool) string {
 	if haveMarket {
-		return "this share carries no platform token to charge"
+		return "this share carries no payment authorisation for it"
 	}
 	return "this instance has no attribute marketplace"
 }
@@ -461,6 +492,9 @@ type linkView struct {
 	BillingExpires string   `json:"billing_grant_expires_at,omitempty"`
 	OneOff         bool     `json:"one_off,omitempty"`
 	SpendLimit     int64    `json:"spend_limit_credits,omitempty"`
+	// BillingGrant is the payment authorisation behind the link, which the
+	// sharer's client withdraws when it revokes the link.
+	BillingGrant string `json:"billing_grant,omitempty"`
 }
 
 func (s *Server) handleListLinks(w http.ResponseWriter, r *http.Request, p *Principal) {
@@ -498,6 +532,7 @@ func (s *Server) handleListLinks(w http.ResponseWriter, r *http.Request, p *Prin
 			BillingExpires: meta.BillingExpires,
 			OneOff:         meta.OneOff,
 			SpendLimit:     meta.SpendLimitCredits,
+			BillingGrant:   meta.BillingGrant,
 		}
 		if g.ExpiresAt != nil {
 			iso := g.ExpiresAt.UTC().Format(time.RFC3339)
@@ -511,8 +546,10 @@ func (s *Server) handleListLinks(w http.ResponseWriter, r *http.Request, p *Prin
 // --- Recipient: resolve / redeem -----------------------------------------
 
 type redeemLinkRequest struct {
-	Secret     string            `json:"secret"`
-	Attributes map[string]string `json:"attributes,omitempty"` // restricted: presented profile
+	Secret string `json:"secret"`
+	// Restricted: what the visitor presents, by the link's own key. A paid
+	// attribute's value is the proof the identity verifier issued for it.
+	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
 // loadLink fetches an active `link` grant and constant-time-verifies the
@@ -758,22 +795,41 @@ func (s *Server) handleRearmLinkBilling(w http.ResponseWriter, r *http.Request, 
 		httpError(w, http.StatusBadRequest, errors.New("this link requires no paid attributes"))
 		return
 	}
+	var req struct {
+		Billing *linkFunding `json:"billing"`
+	}
+	if err := readJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
 	// Re-price against the attributes the link already commits to, not
 	// against anything the caller sends: re-arming funds the share that
 	// exists, it does not redefine it.
-	payer, err := s.withHolderToken(r, p)
-	if err != nil {
-		writeMarketError(w, err)
-		return
+	prior := meta.BillingGrant
+	if req.Billing != nil {
+		if s.marketClient() == nil {
+			writeMarketError(w, errNoMarket)
+			return
+		}
+		s.linkFundMu.Lock()
+		defer s.linkFundMu.Unlock()
+		if err := s.renewFunding(r.Context(), &meta, req.Billing); err != nil {
+			writeMarketError(w, err)
+			return
+		}
+	} else {
+		grant, err := s.mintLinkBillingGrant(r.Context(), p, &meta, meta.PaidAttrs)
+		if err != nil {
+			writeMarketError(w, err)
+			return
+		}
+		meta.BillingGrant = grant.ID
+		meta.BillingExpires = grantExpiry(grant)
+		meta.BillingCredits = grant.QuotedCredits
 	}
-	grant, err := s.mintLinkBillingGrant(r.Context(), payer, &meta, meta.PaidAttrs)
-	if err != nil {
-		writeMarketError(w, err)
-		return
+	if prior != "" {
+		meta.PriorGrants = append(meta.PriorGrants, prior)
 	}
-	meta.BillingGrant = grant.ID
-	meta.BillingExpires = grantExpiry(grant)
-	meta.BillingCredits = grant.QuotedCredits
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err)
@@ -832,12 +888,8 @@ func (s *Server) handleResolveLink(w http.ResponseWriter, r *http.Request, p *Pr
 	unproven := []string{}
 	if meta.Mode == linkModeRestricted && len(meta.PaidAttrs) > 0 {
 		if proven, perr := s.provenClaims(r.Context(), meta); perr == nil {
-			visitor := p
-			if q, herr := s.withHolderToken(r, p); herr == nil {
-				visitor = q
-			}
-			presented, missing := linkAttributeEvidence(visitor, meta, proven, nil)
-			missing = append(missing, s.checkProofs(r.Context(), visitor, proven, presented)...)
+			presented, missing := linkAttributeEvidence(p, meta, proven, req.Attributes)
+			missing = append(missing, s.checkProofs(r.Context(), p, proven, presented)...)
 			for _, k := range missing {
 				if _, paid := proven[k]; paid {
 					unproven = append(unproven, k)
@@ -864,11 +916,11 @@ func (s *Server) handleResolveLink(w http.ResponseWriter, r *http.Request, p *Pr
 		"attribute_claims": meta.ProvenAttrs,
 		// The paid ones this visitor has not proven yet.
 		"unproven_attributes": unproven,
-		"billing_state":    meta.billingStateOf(time.Now().UTC()),
-		"tenant_id":        g.TenantID,
-		"owner_name":       ownerName,
-		"already_granted":  granted,
-		"request_status":   requestStatus,
+		"billing_state":       meta.billingStateOf(time.Now().UTC()),
+		"tenant_id":           g.TenantID,
+		"owner_name":          ownerName,
+		"already_granted":     granted,
+		"request_status":      requestStatus,
 		"node": map[string]any{
 			"id": n.ID, "name": n.Name, "kind": string(n.Kind), "size_bytes": n.PlainSize,
 		},
@@ -897,12 +949,6 @@ func (s *Server) handleRedeemLink(w http.ResponseWriter, r *http.Request, p *Pri
 		return
 	}
 
-	// A proven attribute is read off the visitor's own token.
-	p, err = s.withHolderToken(r, p)
-	if err != nil {
-		writeMarketError(w, err)
-		return
-	}
 	out, err := s.redeemLinkFor(r.Context(), p, g, meta, n, req.Attributes)
 	var me *linkMarketError
 	switch {
@@ -941,9 +987,9 @@ func (e *linkMarketError) Error() string { return e.err.Error() }
 // redeemLinkFor redeems a verified link for the caller's subject. The
 // browser and the assistant's open_link tool both come here, so a link
 // means the same thing whoever opens it: an assistant acting for a user
-// gets that user exactly the share they would get by clicking. Proven
-// attributes come off the caller's own token, so an assistant (which holds
-// none) is reported missing them rather than trusted to supply them.
+// gets that user exactly the share they would get by clicking. A proven
+// attribute needs the identity verifier's signed proof, made out to the
+// caller, so an assistant (which holds none) is reported missing them.
 func (s *Server) redeemLinkFor(ctx context.Context, p *Principal, g *grants.Grant, meta *linkMeta, n *store.Node, claimed map[string]string) (linkRedeemOutcome, error) {
 	// Idempotent: an existing grant means access is already in place.
 	if ag, aerr := s.Grants.ActiveForSubjectOnNode(ctx, g.TenantID, g.NodeID, p.Sub); aerr == nil && ag != nil {
@@ -1107,10 +1153,14 @@ func (s *Server) handleDecideLinkRequest(w http.ResponseWriter, r *http.Request,
 // required attribute, and names the ones they do not.
 //
 // A PROVEN attribute is read from the visitor's verified token, from the
-// exact claim the link recorded when it was created, and a typed-in value
-// for it is ignored: honouring one would make the sharer's payment buy
-// nothing, and would let a visitor who asked their own wallet for the
-// self-asserted twin open a link that requires the passport reading.
+// exact claim the link recorded when it was created, or from the proof the
+// visitor presents with the request: privasys.id puts what a sign-in
+// disclosed in that sign-in's own token and never in the one it mints for
+// an app, so the browser hands over the proof alone. Either way it counts
+// only once checkProofs has verified it. A typed-in value is ignored:
+// honouring one would make the sharer's payment buy nothing, and would let
+// a visitor who asked their own wallet for the self-asserted twin open a
+// link that requires the passport reading.
 // Everything else stays self-asserted, which is what a restricted link
 // has always asked for.
 //
@@ -1123,6 +1173,9 @@ func linkAttributeEvidence(p *Principal, meta *linkMeta, proven map[string]strin
 		var v string
 		if claim, mustProve := proven[k]; mustProve {
 			v = attributeClaim(p.ID, claim)
+			if c := strings.TrimSpace(claimed[k]); v == "" && disclosure.LooksLikeProof(c) {
+				v = c
+			}
 		} else {
 			v = strings.TrimSpace(claimed[k])
 		}

@@ -9,7 +9,6 @@ import {
     listLinks,
     revokeGrant,
     setNodeACL,
-    type AttributeOffer,
     type CreatedLink,
     type DriveNode,
     type LinkMode,
@@ -24,14 +23,16 @@ import {
     formatCredits,
     isBillable,
     isGovVerified,
+    marketplaceKeyOf,
     type AttributeSectionCopy,
     type AttributeSectionId,
     type CanonicalAttribute
 } from '@privasys/auth';
 import { PrivasysAttributePicker } from '@privasys/auth/react';
-import { loadReferential } from '~/lib/share-attributes';
+import { authorisePayment, fetchPrices, paidKeys, withdrawPayment } from '~/lib/attribute-market';
+import { useAuth } from '~/lib/privasys-auth';
+import { attributeLabel, loadReferential, loadShareAttributes, type ShareAttribute } from '~/lib/share-attributes';
 import { buildLinkURL } from '~/lib/share-link-url';
-import { useDrive } from '~/lib/use-drive';
 import { CloseIcon, FolderIcon, FileIcon, LinkIcon, LockIcon, TrashIcon } from './icons';
 
 // Drive's wording for the shared picker's sections. The holder here is the
@@ -49,14 +50,22 @@ const PICKER_COPY: Partial<Record<AttributeSectionId, AttributeSectionCopy>> = {
     }
 };
 
-// Why the government-backed attributes are missing from the picker, when
-// Drive says it cannot charge the sharer for one.
-const PAID_BLOCKED_COPY: Record<'no_marketplace' | 'no_payer' | 'no_referential', string> = {
+// Why the government-backed attributes are missing from the picker, when the
+// sharer cannot pay for one.
+const UNAVAILABLE_NOW =
+    'Attributes certified from a government ID are unavailable for now. Reopen this dialog to retry.';
+const PAID_BLOCKED_COPY: Record<'no_marketplace' | 'no_referential' | 'no_prices', string> = {
     no_marketplace: 'Attributes certified from a government ID are not available on this Drive.',
-    no_payer: 'To require attributes certified from a government ID, sign out and sign in again.',
-    no_referential:
-        'Attributes certified from a government ID are unavailable for now. Reopen this dialog to retry.'
+    no_referential: UNAVAILABLE_NOW,
+    no_prices: UNAVAILABLE_NOW
 };
+
+// What a link can ask for here: the attributes its visitors' sign-in may
+// disclose, and the paid ones with their prices, or why there are none.
+interface Offer {
+    allowed?: string[];
+    paid: { clientID: string; prices: Map<string, number> } | keyof typeof PAID_BLOCKED_COPY;
+}
 
 // Tenant member roles an enterprise folder ACL can narrow to.
 const ROLE_OPTIONS = ['owner', 'admin', 'contributor', 'reader'] as const;
@@ -104,24 +113,43 @@ export function ShareDialog({
     const [uses, setUses] = useState<'many' | 'once'>('many');
     const [spendLimit, setSpendLimit] = useState('');
 
-    // Whether Drive can sell this sharer a paid attribute, and at what price,
-    // asked of Drive itself: it is Drive that has to charge the sharer when
-    // the link is created, so it is the one that knows whether it can. Null
-    // while it loads. A Drive that cannot answer leaves every attribute on
-    // offer, priced "Paid", and the share itself says what is wrong.
-    const { holderToken } = useDrive();
-    const [offer, setOffer] = useState<AttributeOffer | 'unknown' | null>(null);
+    // Whether a link here can require a paid attribute, which Drive knows, and
+    // at what price, which the platform does. Null while it loads. Without a
+    // price there is nothing to agree to pay, so the paid attributes are left
+    // out and the dialog says so.
+    const { token } = useAuth();
+    const [offer, setOffer] = useState<Offer | null>(null);
     useEffect(() => {
         let live = true;
-        getAttributeOffer(session, holderToken)
-            .then((o) => live && setOffer(o))
-            .catch(() => live && setOffer('unknown'));
+        void (async () => {
+            const o = await getAttributeOffer(session).catch(() => null);
+            let paid: Offer['paid'] = 'no_prices';
+            if (o && !o.paid) paid = o.reason;
+            if (o?.paid) {
+                const prices = await token().then(fetchPrices).catch(() => null);
+                if (prices) paid = { clientID: o.clientID, prices };
+            }
+            if (live) setOffer({ allowed: o?.allowed, paid });
+        })();
         return () => {
             live = false;
         };
-    }, [session, holderToken]);
-    const prices = offer !== null && offer !== 'unknown' && offer.paid ? offer.prices : null;
-    const paidBlocked = offer !== null && offer !== 'unknown' && !offer.paid ? offer.reason : null;
+    }, [session, token]);
+    const market = offer && typeof offer.paid === 'object' ? offer.paid : null;
+    const prices = market?.prices ?? null;
+    const paidBlocked = offer && typeof offer.paid === 'string' ? offer.paid : null;
+
+    // Labels for what the active links require, by the spelling they store.
+    const [labels, setLabels] = useState<ShareAttribute[]>([]);
+    useEffect(() => {
+        let live = true;
+        loadShareAttributes()
+            .then((a) => live && setLabels(a))
+            .catch(() => undefined);
+        return () => {
+            live = false;
+        };
+    }, []);
 
     // The live referential, as the picker takes it. Null while it loads; an
     // empty list means the IdP could not be reached, and the dialog says so
@@ -141,28 +169,26 @@ export function ShareDialog({
     // government-backed attribute here, in which case those are left out and
     // a line under the picker says why. Memoised because a new list rebuilds
     // the picker.
-    const allowed = offer !== null && offer !== 'unknown' ? offer.allowed : undefined;
-    const unsold = offer !== null && offer !== 'unknown' && offer.paid ? offer.unsold : undefined;
+    const allowed = offer?.allowed;
     const offered = useMemo(() => {
         if (!referential) return referential;
         // Only what the visitor's sign-in may ask for: the IdP keeps anything
         // else from the wallet, and a link requiring it could never be met.
         // Nor a certified attribute this marketplace does not sell, which
-        // Drive would refuse when the link is created.
+        // nobody could pay for.
         const allow = allowed ? new Set(allowed) : null;
-        const notSold = new Set(unsold ?? []);
-        return referential.filter(
-            (a) =>
-                (!allow || allow.has(a.key)) &&
-                !notSold.has(a.key) &&
-                (!paidBlocked || (!isBillable(a) && !isGovVerified(a)))
-        );
-    }, [referential, paidBlocked, allowed, unsold]);
+        return referential.filter((a) => {
+            if (allow && !allow.has(a.key)) return false;
+            if (!isBillable(a) && !isGovVerified(a)) return true;
+            const sold = marketplaceKeyOf(a);
+            return !!prices && !!sold && prices.has(sold);
+        });
+    }, [referential, prices, allowed]);
     useEffect(() => {
-        if (!offered || (!paidBlocked && !allowed && !unsold?.length)) return;
+        if (!offered || !offer) return;
         const keep = new Set(offered.map((a) => a.key));
         setReqAttrs((cur) => (cur.every((k) => keep.has(k)) ? cur : cur.filter((k) => keep.has(k))));
-    }, [offered, paidBlocked, allowed, unsold]);
+    }, [offered, offer]);
 
     // What one visitor proving the chosen paid attributes costs the sharer,
     // when any is chosen and every price is known.
@@ -204,13 +230,29 @@ export function ShareDialog({
         setGenerated(null);
         setCopied(null);
         try {
+            const requires = mode === 'restricted' ? reqAttrs : [];
+            const paid = offered ? paidKeys(offered, requires) : [];
+            const spendLimitCredits = paid.length > 0 && uses === 'many' ? limitCredits : undefined;
+            const billing =
+                market && paid.length > 0
+                    ? await authorisePayment(await token(), {
+                          clientID: market.clientID,
+                          attributes: paid,
+                          once: uses === 'once',
+                          spendLimitCredits
+                      })
+                    : undefined;
             const created = await createLink(session, tenantID, node.id, {
                 mode,
                 scope: ['read'],
-                requiredAttributes: mode === 'restricted' ? reqAttrs : undefined,
-                holderToken,
+                requiredAttributes: mode === 'restricted' ? requires : undefined,
                 uses,
-                spendLimitCredits: paidChosen && uses === 'many' ? limitCredits : undefined
+                spendLimitCredits,
+                billing
+            }).catch(async (e: unknown) => {
+                // No link, so nothing to pay for.
+                if (billing) await withdraw(billing.grant_id);
+                throw e;
             });
             setGenerated(created);
             await copyLink(created, created.secret);
@@ -221,6 +263,12 @@ export function ShareDialog({
             setBusy(false);
         }
     };
+
+    // Best effort: a payment left behind charges nothing without its link.
+    const withdraw = (grantID: string) =>
+        token()
+            .then((t) => withdrawPayment(t, grantID))
+            .catch(() => undefined);
 
     const copyLink = async (link: { id: string; mode: LinkMode; required_attributes?: string[] }, secret: string) => {
         const id = link.id;
@@ -241,6 +289,8 @@ export function ShareDialog({
         setBusy(true);
         try {
             await revokeGrant(session, tenantID, grantID);
+            const payment = links.find((l) => l.id === grantID)?.billing_grant;
+            if (payment) await withdraw(payment);
             await load();
         } catch (e) {
             setError(e instanceof Error ? e.message : 'Could not revoke access.');
@@ -448,7 +498,7 @@ export function ShareDialog({
                                             <LinkIcon width={16} height={16} style={{ color: 'var(--drv-text-muted)' }} />
                                             <span className="flex-1 truncate">
                                                 {l.mode === 'restricted'
-                                                    ? `Restricted (${(l.required_attributes ?? []).join(', ') || 'attributes'})`
+                                                    ? `Restricted (${(l.required_attributes ?? []).map((k) => attributeLabel(labels, k)).join(', ') || 'attributes'})`
                                                     : 'Anyone with the link'}
                                             </span>
                                             {l.secret && (

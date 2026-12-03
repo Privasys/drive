@@ -59,7 +59,7 @@ export default function LinkPage() {
 }
 
 function LinkLanding() {
-    const { status, error: driveError, session, approval, me, signInInto, holderToken, reconnect, signOut } = useDrive();
+    const { status, error: driveError, session, approval, me, signInInto, reconnect, signOut } = useDrive();
     // A Drive session that failed, or is taking far longer than it should,
     // is shown for what it is, with a way out. This page used to render
     // only its own errors, so a connection that never came up read as
@@ -261,25 +261,23 @@ function LinkLanding() {
     // the wallet put it to the holder; absent means they were never asked,
     // which is reported missing and runs the step-up that does ask.
     // Read from the page's own session token, in the page only: that token is
-    // for the platform and never goes to Drive.
+    // for the platform and never goes to Drive. What the link requires is
+    // taken out of it and sent: a detail the visitor typed as its value, one
+    // certified from an official ID as the signed proof the enclave verifies.
     const sessionToken = useAuth().session?.token;
     const disclosed = useMemo(() => decodeTokenClaims(sessionToken), [sessionToken]);
 
     const presentedAttributes = useCallback(
         (r: ResolvedLink): Record<string, string> | undefined => {
             if (r.mode !== 'restricted') return undefined;
-            const available: Record<string, string | undefined> = {
-                name: claimString(disclosed, 'name'),
-                email: claimString(disclosed, 'email')
-            };
             const out: Record<string, string> = {};
             for (const key of r.required_attributes ?? []) {
-                const v = available[key];
+                const v = claimString(disclosed, r.attribute_claims?.[key] ?? requestKeyFor(shareAttrs, key));
                 if (v) out[key] = v;
             }
             return out;
         },
-        [disclosed]
+        [disclosed, shareAttrs]
     );
 
     // Resolve, then redeem in the same breath: authenticating with the
@@ -288,7 +286,7 @@ function LinkLanding() {
         if (!session || !params.id || !params.secret) return;
         setError(null);
         try {
-            const r = await resolveLink(session, params.id, params.secret, holderToken);
+            const r = await resolveLink(session, params.id, params.secret);
             setResolved(r);
             if (r.already_granted) {
                 setState('granted');
@@ -304,20 +302,13 @@ function LinkLanding() {
             // no request is filed (the server enforces this too) and the
             // visitor is told what to share instead.
             //
-            // The page checks what it can read off the visitor's token. A
-            // PROVEN attribute is a signed proof the browser cannot verify,
-            // so the enclave reports which of those are still unproven
-            // (unproven_attributes), and the visitor is asked for all of
-            // them in one step.
+            // The page checks what the visitor's sign-in disclosed, and asks
+            // for all that is missing in one step. Whether a proof holds only
+            // the enclave can tell: it answers the redeem.
             const attrs = presentedAttributes(r);
             const proven = new Set(r.paid_attributes ?? []);
             if (r.mode === 'restricted') {
-                // The paid ones come from the enclave, which alone can check a
-                // proof; the rest are checked here against the visitor's token.
-                const missing = [
-                    ...(r.required_attributes ?? []).filter((k) => !proven.has(k) && !attrs?.[k]),
-                    ...(r.unproven_attributes ?? [])
-                ];
+                const missing = (r.required_attributes ?? []).filter((k) => !attrs?.[k]);
                 if (missing.length > 0) {
                     setMissingAttrs(missing);
                     setState('missing-attrs');
@@ -327,7 +318,7 @@ function LinkLanding() {
             redeemed.current = true;
             let res;
             try {
-                res = await redeemLink(session, params.id, params.secret, attrs, holderToken);
+                res = await redeemLink(session, params.id, params.secret, attrs);
             } catch (e) {
                 // The enclave refuses a redeem that proves less than the link
                 // requires, and it is the only party that can tell: ask for
@@ -349,7 +340,7 @@ function LinkLanding() {
         } catch (e) {
             setError(e instanceof Error ? e.message : 'This link is invalid or has expired.');
         }
-    }, [session, params, presentedAttributes, holderToken]);
+    }, [session, params, presentedAttributes]);
 
     useEffect(() => {
         void resolveAndRedeem();
@@ -361,7 +352,7 @@ function LinkLanding() {
         if (state !== 'pending' || !session) return;
         const t = setInterval(async () => {
             try {
-                const r = await resolveLink(session, params.id, params.secret, holderToken);
+                const r = await resolveLink(session, params.id, params.secret);
                 if (r.already_granted) {
                     setResolved(r);
                     setState('granted');
@@ -374,7 +365,7 @@ function LinkLanding() {
             }
         }, 8000);
         return () => clearInterval(t);
-    }, [state, session, params, holderToken]);
+    }, [state, session, params]);
 
     // A shared folder downloads whole, as a ZIP the enclave assembles from
     // the recipient's grant on it (the same route the Drive's own selection
