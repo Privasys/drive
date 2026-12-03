@@ -32,12 +32,15 @@ export function FileEditor({
     tenantID,
     node,
     onClose,
+    onDirty,
     onSaved
 }: {
     session: AppChannel;
     tenantID: string;
     node: DriveNode;
     onClose: () => void;
+    /** Told when there is unsaved work, and when there no longer is. */
+    onDirty: (dirty: boolean) => void;
     /** Told after a save or restore, so the listing behind can refresh. */
     onSaved: () => void;
 }) {
@@ -54,6 +57,19 @@ export function FileEditor({
     const [diffFrom, setDiffFrom] = useState<number | null>(null);
 
     const dirty = text !== saved;
+
+    // Unsaved work: the browser asks before the page is left or reloaded, and
+    // the file list keeps this open if the person goes back.
+    useEffect(() => {
+        onDirty(dirty);
+        if (!dirty) return;
+        const ask = (e: BeforeUnloadEvent) => e.preventDefault();
+        window.addEventListener('beforeunload', ask);
+        return () => {
+            window.removeEventListener('beforeunload', ask);
+            onDirty(false);
+        };
+    }, [dirty, onDirty]);
 
     // Load the file as it stands, and the revision to write against.
     const load = useCallback(async () => {

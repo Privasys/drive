@@ -5,10 +5,11 @@
 // grant cascade, so this works without tenant membership. Click a folder to
 // open it, a file to preview (or download when not previewable).
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AppChannel } from '@privasys/auth';
 import { downloadFile, listChildren, type DriveNode } from '~/lib/drive-api';
 import { formatBytes, kindLabel } from '~/lib/format';
+import { useTrail } from '~/lib/use-trail';
 import { FileViewer, canPreview } from './file-viewer';
 import { ChevronRight, DownloadIcon, FileIcon, FolderIcon } from './icons';
 
@@ -21,21 +22,36 @@ export function SharedBrowser({
     session,
     tenantID,
     rootID,
-    rootName
+    rootName,
+    nodeID,
+    onOpen,
+    onLeave
 }: {
     session: AppChannel;
     tenantID: string;
     rootID: string;
     rootName: string;
+    /** What is open inside the shared folder: a folder or a previewed file. */
+    nodeID?: string;
+    /** Go to an item inside it, or with none to the shared folder itself. */
+    onOpen: (nodeID?: string) => void;
+    /** Close the file that is open, whose folder is `parentID`. */
+    onLeave: (parentID?: string) => void;
 }) {
-    const [path, setPath] = useState<Crumb[]>([{ id: rootID, name: rootName }]);
+    const { trail, problem, remember } = useTrail(session, tenantID, nodeID, rootID);
+    const last = trail?.[trail.length - 1];
+    const viewNode = last?.kind === 'file' ? last : null;
+    const folders = useMemo(() => (viewNode ? (trail ?? []).slice(0, -1) : (trail ?? [])), [trail, viewNode]);
+    const path = useMemo<Crumb[]>(() => [{ id: rootID, name: rootName }, ...folders], [rootID, rootName, folders]);
+    const resolved = trail !== null;
+    const inside = (id: string) => (id === rootID ? undefined : id);
     const [nodes, setNodes] = useState<DriveNode[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    const [viewNode, setViewNode] = useState<DriveNode | null>(null);
     const current = path[path.length - 1];
 
     const reload = useCallback(async () => {
+        if (!resolved) return;
         setLoading(true);
         setError(null);
         try {
@@ -49,7 +65,7 @@ export function SharedBrowser({
         } finally {
             setLoading(false);
         }
-    }, [session, tenantID, current.id]);
+    }, [session, tenantID, current.id, resolved]);
 
     useEffect(() => {
         void reload();
@@ -73,9 +89,10 @@ export function SharedBrowser({
     };
 
     const open = (n: DriveNode) => {
-        if (n.kind === 'folder') setPath((p) => [...p, { id: n.id, name: n.name }]);
-        else if (canPreview(n)) setViewNode(n);
-        else void download(n);
+        if (n.kind === 'folder' || canPreview(n)) {
+            remember([...folders, n]);
+            onOpen(n.id);
+        } else void download(n);
     };
 
     return (
@@ -86,7 +103,7 @@ export function SharedBrowser({
                     <span key={`${c.id}-${i}`} className="flex min-w-0 items-center gap-1">
                         {i > 0 && <ChevronRight className="shrink-0" style={{ color: 'var(--drv-text-muted)' }} />}
                         <button
-                            onClick={() => setPath((p) => p.slice(0, i + 1))}
+                            onClick={() => onOpen(inside(c.id))}
                             className="truncate rounded px-1.5 py-0.5 font-medium hover:bg-[var(--drv-hover)]"
                             style={{ color: i === path.length - 1 ? 'var(--drv-text)' : 'var(--drv-text-muted)' }}
                         >
@@ -96,9 +113,9 @@ export function SharedBrowser({
                 ))}
             </nav>
 
-            {error && (
+            {(error || problem) && (
                 <div className="mb-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-500">
-                    {error}
+                    {error ?? problem}
                 </div>
             )}
 
@@ -157,7 +174,7 @@ export function SharedBrowser({
                     session={session}
                     tenantID={tenantID}
                     node={viewNode}
-                    onClose={() => setViewNode(null)}
+                    onClose={() => onLeave(inside(current.id))}
                     onDownload={(n) => void download(n)}
                 />
             )}

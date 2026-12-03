@@ -105,7 +105,7 @@ interface DriveContextValue {
     /** Switch the active tenant (workspace switcher). */
     switchTenant: (t: Tenant) => void;
     /** Create an enterprise workspace, refresh memberships, switch to it. */
-    newWorkspace: (name: string) => Promise<void>;
+    newWorkspace: (name: string) => Promise<Tenant>;
     /**
      * A share link's sign-in, inline in `el`: the link page's frame asks for
      * the minimal scope, plus the attributes the link needs, paid by its grant,
@@ -146,7 +146,9 @@ const DriveContext = createContext<DriveContextValue>({
     tenant: null,
     tenants: [],
     switchTenant: () => {},
-    newWorkspace: async () => {},
+    newWorkspace: async () => {
+        throw new Error('Not connected.');
+    },
     signInInto: async () => {},
     connectInto: async () => 'error' as const,
     signOut: () => {},
@@ -358,7 +360,9 @@ export function DriveProvider({ children }: { children: ReactNode }) {
             // Refresh memberships so the switcher lists it with the role.
             const meRes = await getMe(session);
             setMe(meRes);
-            setTenant(meRes.tenants.find((x) => x.id === t.id) ?? t);
+            const created = meRes.tenants.find((x) => x.id === t.id) ?? t;
+            setTenant(created);
+            return created;
         },
         [session]
     );

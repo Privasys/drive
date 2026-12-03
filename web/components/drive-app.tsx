@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Navbar, Footer } from '@privasys/ui';
 import { useDrive } from '~/lib/use-drive';
-import { parseDeepLink, type SharedFocus } from '~/lib/deep-link';
+import type { Route, View } from '~/lib/route';
+import { useRoute } from '~/lib/use-route';
 import { avatarColor, initials } from '~/lib/format';
 import { FileBrowser } from './file-browser';
 import { SharedView } from './shared-view';
@@ -18,56 +19,76 @@ import { AppsView } from './apps-view';
 import { AppFoldersView } from './app-folders-view';
 import { AppsIcon, ChartIcon, FolderIcon, GraphIcon, HomeIcon, InboxIcon, PeopleIcon, PlusIcon, ShieldCheck } from './icons';
 
-type View = 'files' | 'shared' | 'requests' | 'members' | 'insights' | 'graph' | 'security' | 'apps' | 'app-folders';
-
 const FOOTER_LINKS = [{ label: 'Legal', href: 'https://privasys.org/legal/', external: true }];
 
 export function DriveApp() {
-    const { me, name, tenant, tenants, switchTenant, newWorkspace, session, signOut, holderToken } = useDrive();
-    const [view, setView] = useState<View>('files');
-    // Where the Security view returns to (the view it was opened from).
-    const [prevView, setPrevView] = useState<View>('files');
+    const { me, name, tenant: lastTenant, tenants: listed, switchTenant, newWorkspace, session, signOut, holderToken } = useDrive();
+    const { route, go, leave } = useRoute();
     const [creating, setCreating] = useState(false);
     const [wsName, setWsName] = useState('');
     const [wsError, setWsError] = useState<string | null>(null);
     const [wsBusy, setWsBusy] = useState(false);
 
-    // Open the view a deep link names, once the drive is there to show it,
-    // and again whenever the hash changes on an open page.
-    // A shared item is brought forward in Shared with me, which a guest
-    // (no drive of their own) also sees, so they follow links too.
-    const [sharedFocus, setSharedFocus] = useState<SharedFocus | null>(null);
-    const ready = !!session && (!!tenant || !!me?.guest);
+    // The address decides what is shown, and everything that moves around
+    // Drive changes the address: so back, forward, a reload and a bookmark all
+    // lead where they say. The drive it names is the one shown; a view that
+    // names none keeps the last.
+    // A drive made by this very sign-in is not in the list read before it.
+    const tenants = useMemo(
+        () => (lastTenant && !listed.some((t) => t.id === lastTenant.id) ? [...listed, lastTenant] : listed),
+        [listed, lastTenant]
+    );
+    const personal = tenants.find((t) => t.kind === 'user');
+    const named = route && route.view !== 'shared' ? route.driveID : undefined;
+    const tenant = named ? (tenants.find((t) => t.id === named) ?? null) : lastTenant;
     useEffect(() => {
-        if (!ready) return;
-        const apply = () => {
-            const link = parseDeepLink(window.location.hash);
-            if (!link) return;
-            const t = link.tenantID ? tenants.find((x) => x.id === link.tenantID) : undefined;
-            if (t) switchTenant(t);
-            setSharedFocus(link.item ?? null);
-            setView(link.view);
-            // One-shot: the link has done its job, and a stale hash must not
-            // pull the page back later.
-            history.replaceState(null, '', window.location.pathname + window.location.search);
-        };
-        apply();
-        window.addEventListener('hashchange', apply);
-        return () => window.removeEventListener('hashchange', apply);
-    }, [ready, tenants, switchTenant]);
+        if (tenant && tenant.id !== lastTenant?.id) switchTenant(tenant);
+    }, [tenant, lastTenant, switchTenant]);
+
+    // An address that names no place, or a drive that is not this person's
+    // (somebody else signed in here before), becomes their own drive's.
+    const guestOnly = !!session && !lastTenant && !!me?.guest;
+    const homeID = (personal ?? tenants[0])?.id;
+    const lost = guestOnly
+        ? route?.view !== 'shared'
+        : !route || !tenant || (route.view === 'files' && !route.driveID);
+    useEffect(() => {
+        if (!session || !lost) return;
+        if (guestOnly) go({ view: 'shared' }, { replace: true });
+        else if (homeID) go({ view: 'files', driveID: homeID }, { replace: true });
+    }, [session, lost, guestOnly, homeID, go]);
+
+    const view: View = route?.view ?? 'files';
+    const shared = (
+        <SharedView
+            session={session!}
+            share={
+                route?.view === 'shared' && route.driveID && route.nodeID
+                    ? { tenantID: route.driveID, nodeID: route.nodeID }
+                    : null
+            }
+            insideID={route?.view === 'shared' ? route.insideID : undefined}
+            onOpen={(s, insideID) =>
+                go({ view: 'shared', ...(s ? { driveID: s.tenantID, nodeID: s.nodeID, insideID } : {}) })
+            }
+            onLeave={(s, insideID) =>
+                leave({ view: 'shared', ...(s ? { driveID: s.tenantID, nodeID: s.nodeID, insideID } : {}) })
+            }
+        />
+    );
 
     // A guest signed in without the wallet and owns no drive: what was shared
     // with them is all there is to show.
-    if (session && !tenant && me?.guest) {
+    if (guestOnly) {
         return (
             <div className="flex min-h-screen flex-col" style={{ background: 'var(--drv-surface)' }}>
                 <Navbar
                     brandSuffix="Drive"
                     fullWidth
-                    trailing={<UserMenu name={name} email={me.email} onSignOut={signOut} note="Signed in without the Privasys Wallet" />}
+                    trailing={<UserMenu name={name} email={me?.email} onSignOut={signOut} note="Signed in without the Privasys Wallet" />}
                 />
                 <main className="flex min-w-0 flex-1 flex-col pt-14" style={{ background: 'var(--drv-surface-2)' }}>
-                    <SharedView session={session} focus={sharedFocus} />
+                    {shared}
                 </main>
                 <Footer
                     className="!mt-0"
@@ -78,19 +99,17 @@ export function DriveApp() {
         );
     }
 
-    if (!session || !tenant) return null;
+    if (!session || !tenant || lost) return null;
 
-    const personal = tenants.find((t) => t.kind === 'user');
     const workspaces = tenants.filter((t) => t.kind === 'enterprise');
     const isEnterprise = tenant.kind === 'enterprise';
     // Insights is owner/admin only (a personal drive is always yours).
     const canSeeInsights =
         tenant.kind === 'user' || tenant.role === 'owner' || tenant.role === 'admin';
 
-    const pick = (t: typeof tenant) => {
-        switchTenant(t);
-        setView('files');
-    };
+    const pick = (t: typeof tenant) => go({ view: 'files', driveID: t.id });
+    const show = (v: View) => go(v === 'shared' || v === 'security' ? { view: v } : { view: v, driveID: tenant.id });
+    const files = (nodeID?: string): Route => ({ view: 'files', driveID: tenant.id, nodeID });
 
     const createWs = async () => {
         const n = wsName.trim();
@@ -98,10 +117,10 @@ export function DriveApp() {
         setWsBusy(true);
         setWsError(null);
         try {
-            await newWorkspace(n);
+            const t = await newWorkspace(n);
             setCreating(false);
             setWsName('');
-            setView('files');
+            go({ view: 'files', driveID: t.id });
         } catch (e) {
             setWsError(e instanceof Error ? e.message : 'Could not create the workspace.');
         } finally {
@@ -146,38 +165,38 @@ export function DriveApp() {
                         )}
                         <SidebarItem
                             active={view === 'shared'}
-                            onClick={() => setView('shared')}
+                            onClick={() => show('shared')}
                             icon={<PeopleIcon width={18} height={18} />}
                             label="Shared with me"
                         />
                         <SidebarItem
                             active={view === 'requests'}
-                            onClick={() => setView('requests')}
+                            onClick={() => show('requests')}
                             icon={<InboxIcon width={18} height={18} />}
                             label="Requests"
                         />
                         <SidebarItem
                             active={view === 'graph'}
-                            onClick={() => setView('graph')}
+                            onClick={() => show('graph')}
                             icon={<GraphIcon width={18} height={18} />}
                             label="Graph"
                         />
                         <SidebarItem
                             active={view === 'apps'}
-                            onClick={() => setView('apps')}
+                            onClick={() => show('apps')}
                             icon={<AppsIcon width={18} height={18} />}
                             label="Apps with access"
                         />
                         <SidebarItem
                             active={view === 'app-folders'}
-                            onClick={() => setView('app-folders')}
+                            onClick={() => show('app-folders')}
                             icon={<FolderIcon width={18} height={18} />}
                             label="App folders"
                         />
                         {canSeeInsights && (
                             <SidebarItem
                                 active={view === 'insights'}
-                                onClick={() => setView('insights')}
+                                onClick={() => show('insights')}
                                 icon={<ChartIcon width={18} height={18} />}
                                 label="Insights"
                             />
@@ -240,7 +259,7 @@ export function DriveApp() {
                                 </div>
                                 <SidebarItem
                                     active={view === 'members'}
-                                    onClick={() => setView('members')}
+                                    onClick={() => show('members')}
                                     icon={<PeopleIcon width={18} height={18} />}
                                     label="Members"
                                 />
@@ -248,21 +267,23 @@ export function DriveApp() {
                         )}
                     </nav>
                     <StorageGauge key={tenant.id} session={session} tenant={tenant} />
-                    <TrustFooter
-                        session={session}
-                        onOpenSecurity={() => {
-                            setPrevView(view === 'security' ? 'files' : view);
-                            setView('security');
-                        }}
-                    />
+                    <TrustFooter session={session} onOpenSecurity={() => show('security')} />
                 </aside>
 
                 {/* Main */}
                 <main className="flex min-w-0 flex-1 flex-col" style={{ background: 'var(--drv-surface-2)' }}>
                     {view === 'files' ? (
-                        <FileBrowser key={tenant.id} session={session} tenant={tenant} me={me} />
+                        <FileBrowser
+                            key={tenant.id}
+                            session={session}
+                            tenant={tenant}
+                            me={me}
+                            nodeID={route?.nodeID}
+                            onOpen={(id) => go(files(id))}
+                            onLeave={(parentID) => leave(files(parentID))}
+                        />
                     ) : view === 'shared' ? (
-                        <SharedView session={session} focus={sharedFocus} />
+                        shared
                     ) : view === 'requests' ? (
                         <RequestsView session={session} tenant={tenant} />
                     ) : view === 'insights' ? (
@@ -274,7 +295,7 @@ export function DriveApp() {
                     ) : view === 'app-folders' ? (
                         <AppFoldersView key={tenant.id} session={session} token={holderToken} />
                     ) : view === 'security' ? (
-                        <SecurityView onBack={() => setView(prevView)} />
+                        <SecurityView onBack={() => leave(files())} />
                     ) : (
                         <MembersView session={session} tenant={tenant} mySub={me?.sub ?? ''} />
                     )}

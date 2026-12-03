@@ -81,6 +81,8 @@ function LinkLanding() {
     // wrong; a hardcoded table here would go stale against the wallet's.
     const [shareAttrs, setShareAttrs] = useState<ShareAttribute[]>([]);
     const [viewing, setViewing] = useState(false);
+    // The item open inside a shared folder.
+    const [insideID, setInsideID] = useState<string | undefined>(undefined);
     // A restricted link asked for attributes the minimal sign-in did not
     // request; `stepUp` re-shows the ceremony to request exactly those.
     const [stepUp, setStepUp] = useState(false);
@@ -519,6 +521,9 @@ function LinkLanding() {
                                     tenantID={resolved.tenant_id}
                                     rootID={resolved.node.id}
                                     rootName={resolved.node.name}
+                                    nodeID={insideID}
+                                    onOpen={setInsideID}
+                                    onLeave={setInsideID}
                                 />
                             )}
                         </>

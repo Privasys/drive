@@ -24,6 +24,7 @@ import { clickSelection } from '~/lib/selection';
 import { fileCount, progressLabel, type TaskProgress } from '~/lib/task-progress';
 import { copyName, type ConflictChoice } from '~/lib/upload-conflict';
 import { useDrive } from '~/lib/use-drive';
+import { useTrail } from '~/lib/use-trail';
 import { collectDroppedFiles, snapshotEntries } from '~/lib/drop-entries';
 import { ShareDialog } from './share-dialog';
 import { MoveDialog } from './move-dialog';
@@ -72,21 +73,38 @@ const DRAG_TYPE = 'application/x-drive-nodes';
 export function FileBrowser({
     session,
     tenant,
-    me
+    me,
+    nodeID,
+    onOpen,
+    onLeave
 }: {
     session: AppChannel;
     tenant: Tenant;
     me: Me | null;
+    /** What is open, from the page's address: a folder, a previewed file or a
+     * workspace snapshot. None is the top of the drive. */
+    nodeID?: string;
+    /** Go to an item, or with none to the top of the drive. */
+    onOpen: (nodeID?: string) => void;
+    /** Close what is open, whose folder is `parentID`. */
+    onLeave: (parentID?: string) => void;
 }) {
     const { reconnect } = useDrive();
     const rootName = tenant.kind === 'user' ? 'My Drive' : tenant.name;
-    const [path, setPath] = useState<Crumb[]>([{ id: null, name: rootName }]);
-
-    // Reset to the root when the active tenant (workspace) changes.
-    useEffect(() => {
-        setPath([{ id: null, name: rootName }]);
-
-    }, [tenant.id]);
+    const { trail, problem, remember, forget } = useTrail(session, tenant.id, nodeID);
+    const last = trail?.[trail.length - 1];
+    // A file or a workspace snapshot opens over the folder it is in.
+    const viewNode = last?.kind === 'file' ? last : null;
+    const wsNode = last?.kind === 'folder' && last.workspace_manifest_id ? last : null;
+    const folders = useMemo(
+        () => (viewNode || wsNode ? (trail ?? []).slice(0, -1) : (trail ?? [])),
+        [trail, viewNode, wsNode]
+    );
+    const path = useMemo<Crumb[]>(
+        () => [{ id: null, name: rootName }, ...folders.map((n) => ({ id: n.id, name: n.name, node: n }))],
+        [folders, rootName]
+    );
+    const resolved = trail !== null;
     const [nodes, setNodes] = useState<DriveNode[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -94,10 +112,9 @@ export function FileBrowser({
     const [busy, setBusy] = useState(false);
     const [selected, setSelected] = useState<Set<string>>(new Set());
     const [shareNode, setShareNode] = useState<DriveNode | null>(null);
-    const [viewNode, setViewNode] = useState<DriveNode | null>(null);
     // The file open in the editor, with its history and changes beside it.
     const [editNode, setEditNode] = useState<DriveNode | null>(null);
-    const [wsNode, setWsNode] = useState<DriveNode | null>(null);
+    const [editDirty, setEditDirty] = useState(false);
     const [moveOpen, setMoveOpen] = useState(false);
     // An upload onto a taken name waits here while the user decides.
     const [conflict, setConflict] = useState<{
@@ -140,6 +157,7 @@ export function FileBrowser({
     );
 
     const reload = useCallback(async () => {
+        if (!resolved) return;
         setLoading(true);
         setError(null);
         setSelected(new Set());
@@ -155,7 +173,7 @@ export function FileBrowser({
         } finally {
             setLoading(false);
         }
-    }, [session, tenant.id, current.id]);
+    }, [session, tenant.id, current.id, resolved]);
 
     useEffect(() => {
         void reload();
@@ -185,6 +203,7 @@ export function FileBrowser({
         const q = searchQ.trim();
         if (!q) return;
         setActiveSearch(q);
+        setSearchedIn(current.id);
         setSearching(true);
         setError(null);
         try {
@@ -201,6 +220,13 @@ export function FileBrowser({
         setActiveSearch('');
         setHits([]);
     };
+    // Moving to another folder leaves the search; previewing a hit, which
+    // opens over its own folder, and coming back does not.
+    const [searchedIn, setSearchedIn] = useState<string | null>(null);
+    useEffect(() => {
+        if (!resolved || viewNode || wsNode || !activeSearch || searchedIn === current.id) return;
+        clearSearch();
+    }, [resolved, viewNode, wsNode, activeSearch, searchedIn, current.id]);
     const openHit = (h: SearchHit) => {
         const n: DriveNode = {
             id: h.node_id,
@@ -210,7 +236,7 @@ export function FileBrowser({
             mime_hint: h.mime_hint,
             size_bytes: 0
         };
-        if (canPreview(n)) setViewNode(n);
+        if (canPreview(n)) onOpen(n.id);
         else void download(n);
     };
 
@@ -238,19 +264,24 @@ export function FileBrowser({
         applyClick(id, { shift: e.shiftKey, toggle: e.metaKey || e.ctrlKey });
 
     const openNode = (n: DriveNode) => {
-        if (n.kind === 'folder' && n.workspace_manifest_id) {
-            // A workspace snapshot is one item: browsed read-only, never as a tree of nodes.
-            setWsNode(n);
-        } else if (n.kind === 'folder') {
-            setPath((p) => [...p, { id: n.id, name: n.name, node: n }]);
-        } else if (canPreview(n)) {
-            setViewNode(n);
+        if (n.kind === 'folder' || canPreview(n)) {
+            remember([...folders, n]);
+            onOpen(n.id);
         } else {
             void download(n);
         }
     };
 
-    const navigateTo = (i: number) => setPath((p) => p.slice(0, i + 1));
+    const navigateTo = (i: number) => onOpen(path[i].id ?? undefined);
+    const leave = () => onLeave(current.id ?? undefined);
+
+    // Going back closes the editor too, unless that would lose what was
+    // typed: the file then stays open, and its address with it.
+    useEffect(() => {
+        if (!editNode || nodeID === editNode.id) return;
+        if (editDirty) onOpen(editNode.id);
+        else setEditNode(null);
+    }, [nodeID, editNode, editDirty, onOpen]);
 
     const saveBytes = (bytes: Uint8Array, filename: string, mime: string) => {
         const blob = new Blob([bytes as BlobPart], { type: mime });
@@ -464,6 +495,7 @@ export function FileBrowser({
                 setProgress({ verb: 'Deleting', name: label, pct: null, step });
                 await deleteNode(session, tenant.id, n.id);
             }
+            forget();
             await reload();
         } catch (e) {
             setError(e instanceof Error ? e.message : 'Delete failed.');
@@ -494,6 +526,7 @@ export function FileBrowser({
             setError(null);
             try {
                 for (const id of ids) await moveNode(session, tenant.id, id, destParentID);
+                forget();
                 await reload();
             } catch (e) {
                 setError(e instanceof Error ? e.message : 'Move failed.');
@@ -501,7 +534,7 @@ export function FileBrowser({
                 setBusy(false);
             }
         },
-        [session, tenant.id, reload]
+        [session, tenant.id, reload, forget]
     );
 
     // ---- drag and drop ----
@@ -590,9 +623,10 @@ export function FileBrowser({
                 session={session}
                 tenant={tenant}
                 node={wsNode}
-                onBack={() => setWsNode(null)}
+                onBack={leave}
                 onDeleted={() => {
-                    setWsNode(null);
+                    forget();
+                    leave();
                     void reload();
                 }}
             />
@@ -637,7 +671,7 @@ export function FileBrowser({
                             {selected.size} selected
                         </span>
                         {soleFile && canPreview(soleFile) && (
-                            <IconButton title="Preview" onClick={() => setViewNode(soleFile)} icon={<EyeIcon width={18} height={18} />} />
+                            <IconButton title="Preview" onClick={() => openNode(soleFile)} icon={<EyeIcon width={18} height={18} />} />
                         )}
                         {soleNode && (
                             <IconButton title="Share" onClick={() => setShareNode(soleNode)} icon={<ShareIcon width={18} height={18} />} />
@@ -794,6 +828,11 @@ export function FileBrowser({
                 </div>
             )}
 
+            {problem && (
+                <div className="mx-4 mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-500">
+                    {problem}
+                </div>
+            )}
             {error && (
                 <div className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-500">
                     <span className="min-w-0 flex-1">{error}</span>
@@ -869,17 +908,14 @@ export function FileBrowser({
                 />
             )}
 
-            {viewNode && (
+            {viewNode && !editNode && (
                 <FileViewer
                     session={session}
                     tenantID={tenant.id}
                     node={viewNode}
-                    onClose={() => setViewNode(null)}
+                    onClose={leave}
                     onDownload={(n) => void download(n)}
-                    onEdit={(n) => {
-                        setViewNode(null);
-                        setEditNode(n);
-                    }}
+                    onEdit={setEditNode}
                 />
             )}
 
@@ -888,7 +924,11 @@ export function FileBrowser({
                     session={session}
                     tenantID={tenant.id}
                     node={editNode}
-                    onClose={() => setEditNode(null)}
+                    onClose={() => {
+                        setEditNode(null);
+                        leave();
+                    }}
+                    onDirty={setEditDirty}
                     onSaved={() => void reload()}
                 />
             )}

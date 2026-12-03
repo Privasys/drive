@@ -228,6 +228,14 @@ export function listChildren(
     return json<DriveNode[]>(session, 'GET', path);
 }
 
+/**
+ * Where a node is: itself and the folders above it, outermost first, as far
+ * up as the caller may read.
+ */
+export function getNodePath(session: AppChannel, tenantID: string, nodeID: string): Promise<DriveNode[]> {
+    return json<DriveNode[]>(session, 'GET', `/v1/tenants/${tenantID}/nodes/${nodeID}/path`);
+}
+
 export function createFolder(
     session: AppChannel,
     tenantID: string,
