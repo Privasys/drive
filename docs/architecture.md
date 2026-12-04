@@ -131,11 +131,13 @@ What the instance sends to which fleet is disclosed in `/status`
 Per-tenant keys are *derived* from a tenant MEK held by the SGX vault
 constellation (RawShare, k=2 / n=4). Rotation is performed by minting
 a v2 label and queuing a re-encryption pass; the manifest format
-already carries a `v` field. The MEK's policy pins the Drive image
-digest: after a release, a sovereign user re-approves the new
-measurement for their own tenant at their next sign-in (a fresh
-wallet-issued grant), while an instance owner approves it once for an
-escrowed instance's tenants.
+already carries a `v` field. The MEK's policy admits only
+the builds and machines its owner approved. When Drive, or the machine
+it runs on, is updated, a sovereign user approves the new one for their
+own key: the web page says their files are locked and, when they click,
+asks privasys.id for the approval with their session. Drive is handed
+only the approval that comes back, good for that one change. An instance
+owner approves it once for an escrowed instance's tenants.
 
 ## 4. APIs
 

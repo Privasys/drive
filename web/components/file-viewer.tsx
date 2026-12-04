@@ -12,7 +12,9 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { downloadFile, type DriveNode } from '~/lib/drive-api';
 import { formatBytes } from '~/lib/format';
+import { useDrive } from '~/lib/use-drive';
 import { CloseIcon, DownloadIcon, FileIcon } from './icons';
+import { KeyBanner } from './key-banner';
 
 type Preview =
     | { kind: 'image'; url: string }
@@ -69,6 +71,8 @@ export function FileViewer({
     const [preview, setPreview] = useState<Preview | null>(null);
     const [error, setError] = useState<string | null>(null);
     const kind = useMemo(() => classify(node), [node]);
+    // A key that opens again: what it refused is read again.
+    const opened = useDrive().driveKey.opened;
 
     const load = useCallback(async () => {
         setError(null);
@@ -97,7 +101,7 @@ export function FileViewer({
             setError(e instanceof Error ? e.message : 'Could not open this file.');
             setPreview({ kind: 'none' });
         }
-    }, [session, tenantID, node, kind]);
+    }, [session, tenantID, node, kind, opened]);
 
     useEffect(() => {
         void load();
@@ -153,6 +157,9 @@ export function FileViewer({
                     </button>
                 </div>
 
+                {/* This covers the page, and the banner there. */}
+                <KeyBanner />
+
                 {/* Body */}
                 <div className="min-h-[200px] flex-1 overflow-auto" style={{ background: 'var(--drv-surface-2)' }}>
                     {error && (
@@ -190,7 +197,7 @@ export function FileViewer({
                         >
                             {preview.text}
                         </pre>
-                    ) : (
+                    ) : error ? null : (
                         <div className="flex flex-col items-center justify-center py-20 text-center">
                             <FileIcon width={48} height={48} style={{ color: 'var(--drv-border)' }} />
                             <p className="mt-4 text-sm font-medium">No preview available</p>

@@ -20,6 +20,9 @@ import {
 } from 'react';
 import type { AppChannel } from '@privasys/auth';
 import { useAuth } from './privasys-auth';
+import { ApprovalError, approveKey, checkKey, keyAware, type KeyState, type PendingApproval } from './drive-key';
+import { isLinkPage } from './link-page';
+import { IDP_ORIGIN, PLATFORM_AUDIENCE_DEFAULT } from './runtime-config';
 import {
     createWorkspace,
     driveHost,
@@ -89,6 +92,22 @@ function refusalAware(ch: AppChannel): AppChannel {
     };
 }
 
+/** The person's Drive key, and their approval of an updated Drive for it. */
+export interface DriveKey {
+    state: KeyState;
+    /** An approval is being asked for or waited for. */
+    asking: boolean;
+    /** Set once the request is with the person. */
+    pending: PendingApproval | null;
+    error: string | null;
+    /** Ask for the approval: sends one notification to the person's phone. */
+    approve: () => void;
+    /** Stop waiting for it. */
+    cancel: () => void;
+    /** Counts the times a locked key opened: what failed on it can be read again. */
+    opened: number;
+}
+
 interface DriveContextValue {
     status: DriveStatus;
     error: string | null;
@@ -135,6 +154,7 @@ interface DriveContextValue {
     signInAgain: () => void;
     /** Open the channel to Drive again and re-bootstrap. */
     reconnect: () => Promise<void>;
+    driveKey: DriveKey;
     /**
      * The holder's own token for Drive's audience (app:<drive id>), sent in
      * X-Holder-Token where Drive needs more than the sub the sealed session
@@ -164,6 +184,7 @@ const DriveContext = createContext<DriveContextValue>({
     signedOut: false,
     signInAgain: () => {},
     reconnect: async () => {},
+    driveKey: { state: 'unknown', asking: false, pending: null, error: null, approve: () => {}, cancel: () => {}, opened: 0 },
     holderToken: undefined
 });
 
@@ -210,7 +231,34 @@ export function DriveProvider({ children }: { children: ReactNode }) {
         };
     }, [token, auth.token]);
 
-    const bootstrap = useCallback(async (ch: AppChannel) => {
+    // The person's Drive key: whether it opens, and the approval that opens it.
+    const [keyState, setKeyState] = useState<KeyState>('unknown');
+    const [pending, setPending] = useState<PendingApproval | null>(null);
+    const [keyError, setKeyError] = useState<string | null>(null);
+    const [opened, setOpened] = useState(0);
+    const [asking, setAsking] = useState(false);
+    const approving = useRef<AbortController | null>(null);
+    const ownDrive = useRef<string | undefined>(undefined);
+
+    const stopAsking = useCallback(() => {
+        approving.current?.abort();
+        approving.current = null;
+        setAsking(false);
+        setPending(null);
+    }, []);
+    const keyOpened = useCallback(() => {
+        stopAsking();
+        setKeyError(null);
+        setKeyState('open');
+        setOpened((n) => n + 1);
+    }, [stopAsking]);
+
+    const bootstrap = useCallback(async (raw: AppChannel) => {
+        const ch = keyAware(
+            raw,
+            (id) => id === ownDrive.current,
+            () => setKeyState((s) => (s === 'operator' ? s : 'locked'))
+        );
         // Right after a fresh wallet ceremony the sealed channel can need a
         // beat before the first request lands (the enclave-side session is
         // still settling); retry briefly instead of surfacing a scary banner
@@ -229,6 +277,15 @@ export function DriveProvider({ children }: { children: ReactNode }) {
             }
         }
         setMe(meRes);
+        // A key that stopped opening is said before a file is clicked. Not on
+        // a link's page, which shows somebody else's drive.
+        const own = [...meRes.tenants, ...(tenantRes ? [tenantRes] : [])].find((t) => t.kind === 'user');
+        ownDrive.current = meRes.guest ? undefined : own?.id;
+        if (ownDrive.current && !isLinkPage()) {
+            checkKey(ch)
+                .then((s) => setKeyState((was) => (s === 'unknown' ? was : s)))
+                .catch(() => undefined);
+        }
         // Default the active tenant to the personal drive, keeping a
         // previously selected workspace across reconnects.
         setTenant((cur) => {
@@ -273,6 +330,10 @@ export function DriveProvider({ children }: { children: ReactNode }) {
             setApproval(null);
             setMe(null);
             setTenant(null);
+            ownDrive.current = undefined;
+            stopAsking();
+            setKeyError(null);
+            setKeyState('unknown');
             return;
         }
         held.current = true;
@@ -308,7 +369,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
             cancelled = true;
             offState?.();
         };
-    }, [signedIn, auth.loading, auth.app, host, bootstrap, attempt]);
+    }, [signedIn, auth.loading, auth.app, host, bootstrap, stopAsking, attempt]);
 
     // A share link's sign-in: an open link is a minimal identity flow (no
     // PII), and a restricted one asks for exactly what it requires, so its
@@ -373,6 +434,51 @@ export function DriveProvider({ children }: { children: ReactNode }) {
         [auth]
     );
 
+    const approveDrive = useCallback(() => {
+        if (!session || approving.current) return;
+        const ctl = new AbortController();
+        approving.current = ctl;
+        setAsking(true);
+        setPending(null);
+        setKeyError(null);
+        approveKey(
+            session,
+            {
+                api: RUNTIME.apiBase,
+                idp: IDP_ORIGIN,
+                appId: RUNTIME.appId,
+                audience: RUNTIME.audience || PLATFORM_AUDIENCE_DEFAULT,
+                token: () => auth.token()
+            },
+            (p) => {
+                if (approving.current === ctl) setPending(p);
+            },
+            ctl.signal
+        )
+            .then(() => {
+                if (approving.current === ctl) keyOpened();
+            })
+            .catch((e: unknown) => {
+                if (approving.current !== ctl) return; // no longer waited for
+                stopAsking();
+                setKeyError(e instanceof ApprovalError ? e.message : 'The approval could not be asked for. Try again in a moment.');
+            });
+    }, [session, auth, keyOpened, stopAsking]);
+    useEffect(() => () => approving.current?.abort(), []);
+
+    // Approved in another tab, or from a script: noticed on coming back here.
+    useEffect(() => {
+        if (keyState !== 'locked' || asking || !session) return;
+        const look = () => {
+            if (document.visibilityState !== 'visible') return;
+            checkKey(session)
+                .then((s) => s === 'open' && keyOpened())
+                .catch(() => undefined);
+        };
+        document.addEventListener('visibilitychange', look);
+        return () => document.removeEventListener('visibilitychange', look);
+    }, [keyState, asking, session, keyOpened]);
+
     const switchTenant = useCallback((t: Tenant) => setTenant(t), []);
 
     const newWorkspace = useCallback(
@@ -427,6 +533,15 @@ export function DriveProvider({ children }: { children: ReactNode }) {
                 signedOut,
                 signInAgain,
                 reconnect,
+                driveKey: {
+                    state: keyState,
+                    asking,
+                    pending,
+                    error: keyError,
+                    approve: approveDrive,
+                    cancel: stopAsking,
+                    opened
+                },
                 holderToken: driveToken
             }}
         >

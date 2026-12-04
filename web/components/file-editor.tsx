@@ -7,7 +7,7 @@
 // revision the editor loaded, so a save that would overwrite somebody
 // else's is refused by the enclave rather than silently winning.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppChannel } from '@privasys/auth';
 import {
     diffVersions,
@@ -22,6 +22,8 @@ import {
     type FileVersion
 } from '~/lib/drive-api';
 import { summariseDiff, toDiffRows } from '~/lib/diff-view';
+import { useDrive } from '~/lib/use-drive';
+import { KeyBanner } from './key-banner';
 import { formatBytes, formatDate } from '~/lib/format';
 import { CloseIcon, FileIcon } from './icons';
 
@@ -96,6 +98,16 @@ export function FileEditor({
     useEffect(() => {
         void load();
     }, [load]);
+
+    // A key that opens again: a file it kept from opening is read again,
+    // never one somebody is writing in.
+    const opened = useDrive().driveKey.opened;
+    const seen = useRef(opened);
+    useEffect(() => {
+        if (seen.current === opened) return;
+        seen.current = opened;
+        if (error && !dirty) void load();
+    }, [opened, error, dirty, load]);
 
     const save = useCallback(async () => {
         if (!dirty || busy) return;
@@ -260,6 +272,7 @@ export function FileEditor({
                     <CloseIcon />
                 </button>
             </div>
+            <KeyBanner />
 
             {stale !== null && (
                 <div className="mx-5 mt-3 rounded-lg border px-3 py-2 text-sm" style={{ borderColor: 'var(--drv-accent)', background: 'var(--drv-accent-weak)' }}>

@@ -4,7 +4,8 @@ import { useMemo, type ReactNode } from 'react';
 import type { AuthFrameConfig } from '@privasys/auth';
 import { PrivasysAuthProvider } from './privasys-auth';
 import { driveHost } from './drive-api';
-import { RUNTIME } from './runtime-config';
+import { isLinkPage } from './link-page';
+import { IDP_ORIGIN, RUNTIME } from './runtime-config';
 
 // Drive's pitch for the SDK gate's left panel (page presentation). The SDK
 // styles it; strings only.
@@ -26,10 +27,6 @@ const DRIVE_PITCH = {
 // platform's), so dev and production sign-ins never share a session.
 const PAGE_CLIENT_ID = RUNTIME.clientId || process.env.NEXT_PUBLIC_AUTH_CLIENT_ID || 'privasys-platform';
 
-function isLinkPage(): boolean {
-    return typeof window !== 'undefined' && /^\/l\/?$/.test(window.location.pathname);
-}
-
 // The sign-in for drive.privasys.org. Every method is offered: a wallet
 // sign-in reaches Drive over the sealed channel the wallet approves in the
 // same tap (`apps`); any other reaches it directly, as a guest (see
@@ -46,7 +43,7 @@ function driveConfig(): AuthFrameConfig {
         // service writes it (ui_audience). Unset: the sign-in default.
         ...(RUNTIME.audience ? { audience: RUNTIME.audience } : {}),
         appName: 'Privasys Drive',
-        authOrigin: process.env.NEXT_PUBLIC_IDP_ORIGIN ?? 'https://privasys.id',
+        authOrigin: IDP_ORIGIN,
         brokerUrl: process.env.NEXT_PUBLIC_BROKER_URL ?? 'wss://relay.privasys.org/relay',
         privacyPolicyUrl: 'https://privasys.org/legal/',
         ...(host ? { apps: [host] } : {}),

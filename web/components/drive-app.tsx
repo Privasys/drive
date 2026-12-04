@@ -10,6 +10,7 @@ import { FileBrowser } from './file-browser';
 import { SharedView } from './shared-view';
 import { RequestsView } from './requests-view';
 import { MembersView } from './members-view';
+import { KeyBanner } from './key-banner';
 import { InsightsView } from './insights-view';
 import { GraphView } from './graph-view';
 import { SecurityView } from './security-view';
@@ -272,6 +273,7 @@ export function DriveApp() {
 
                 {/* Main */}
                 <main className="flex min-w-0 flex-1 flex-col" style={{ background: 'var(--drv-surface-2)' }}>
+                    <KeyBanner />
                     {view === 'files' ? (
                         <FileBrowser
                             key={tenant.id}

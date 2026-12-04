@@ -56,5 +56,11 @@ function read(): DriveRuntimeConfig {
     };
 }
 
+/** privasys.id, where people sign in and approvals are asked for. */
+export const IDP_ORIGIN = process.env.NEXT_PUBLIC_IDP_ORIGIN ?? 'https://privasys.id';
+
+/** The audience of the platform this Drive runs on. */
+export const PLATFORM_AUDIENCE_DEFAULT = 'privasys-platform';
+
 /** This page's backend, fixed for the life of the page. */
 export const RUNTIME: DriveRuntimeConfig = read();
