@@ -170,3 +170,43 @@ func pickPayer(ctx context.Context, members []*store.Member, canPay func(context
 	}
 	return "", errNoIndexPayer
 }
+
+// errSearchNotAllowed is what a person reads when their search cannot be paid
+// for. Signing in again is where the wallet asks them.
+var errSearchNotAllowed = errors.New("Searching your files by meaning uses Privasys credits, and you have not allowed Drive to spend yours. " + //nolint:staticcheck // shown to people as it is
+	"Sign out of Drive, then sign in again and allow it in your Privasys Wallet")
+
+var errSearchPayerUnknown = errors.New("could not check that Drive may spend your credits on this search: try again in a moment")
+
+// maySpend asks whether Drive may spend a person's credits: nil when it may,
+// spend.ErrNoConsent when they have not allowed it. Swappable in tests.
+var maySpend = func(ctx context.Context, sub string) error {
+	signer := spendSigner()
+	if signer == nil {
+		return nil
+	}
+	_, err := signer.Token(ctx, sub)
+	return err
+}
+
+// searchPayer refuses a search nobody has agreed to pay for, before anything
+// is sent to the inference service. The person searching pays, or whoever an
+// assistant searches for; a call that named nobody would be billed to Drive
+// itself. Without an inference service there is nothing to pay.
+func (s *Server) searchPayer(ctx context.Context) (int, error) {
+	if cfg := s.CurrentConfig(); cfg == nil || cfg.EmbeddingsBaseURL == "" {
+		return 0, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err := maySpend(ctx, spendSubjectFrom(ctx))
+	switch {
+	case err == nil:
+		return 0, nil
+	case errors.Is(err, spend.ErrNoConsent):
+		return http.StatusPaymentRequired, errSearchNotAllowed
+	default:
+		log.Printf("spend: search refused, payer unknown: %v", err)
+		return http.StatusServiceUnavailable, errSearchPayerUnknown
+	}
+}

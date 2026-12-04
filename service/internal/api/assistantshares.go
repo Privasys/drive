@@ -259,6 +259,9 @@ func orDefault(s, d string) string {
 // (knowledge.go) narrows the shares too: a share joins only when its root
 // is one of the folders named.
 func (s *Server) assistantSearch(ctx context.Context, sub, personalTenant, q string, topK int) (searchResult, int, error) {
+	if status, err := s.searchPayer(ctx); err != nil {
+		return searchResult{}, status, err
+	}
 	shares, err := s.assistantShares(ctx, sub)
 	if err != nil {
 		return searchResult{}, http.StatusInternalServerError, err

@@ -431,6 +431,9 @@ type searchHitJSON struct {
 }
 
 func (s *Server) semanticSearch(ctx context.Context, tenantID, q string, topK int) (searchResult, int, error) {
+	if status, err := s.searchPayer(ctx); err != nil {
+		return searchResult{}, status, err
+	}
 	emb := s.activeEmbedder()
 	vecs, err := emb.Embed(ctx, []string{q}, search.Query)
 	if err != nil {
