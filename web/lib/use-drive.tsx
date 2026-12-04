@@ -123,7 +123,16 @@ interface DriveContextValue {
      * 'error' (with `error` set) when it failed.
      */
     connectInto: (el: HTMLElement) => Promise<'ready' | 'cancelled' | 'error'>;
-    signOut: () => void;
+    /** Sign out. The page then waits to be asked, unless `again`: the person
+     *  asked for a new sign-in, which starts at once. */
+    signOut: (opts?: { again?: boolean }) => void;
+    /**
+     * True once this page has lost its session, here or in another tab. A
+     * sign-in sends a push to the person's phone, so the page does not start
+     * one by itself: it waits for `signInAgain`.
+     */
+    signedOut: boolean;
+    signInAgain: () => void;
     /** Open the channel to Drive again and re-bootstrap. */
     reconnect: () => Promise<void>;
     /**
@@ -152,6 +161,8 @@ const DriveContext = createContext<DriveContextValue>({
     signInInto: async () => {},
     connectInto: async () => 'error' as const,
     signOut: () => {},
+    signedOut: false,
+    signInAgain: () => {},
     reconnect: async () => {},
     holderToken: undefined
 });
@@ -173,6 +184,9 @@ export function DriveProvider({ children }: { children: ReactNode }) {
     // Bumped to open the channel again: a channel that signed out, or a retry.
     const [attempt, setAttempt] = useState(0);
     const connecting = useRef(false);
+    const [signedOut, setSignedOut] = useState(false);
+    // Whether this page has held a session that nobody here has replaced yet.
+    const held = useRef(false);
     const signedIn = !!auth.session;
     const token = auth.session?.token;
     const tokenRef = useRef(token);
@@ -251,6 +265,9 @@ export function DriveProvider({ children }: { children: ReactNode }) {
             return;
         }
         if (!signedIn) {
+            // A session that went away while no sign-in runs here.
+            if (held.current && !connecting.current) setSignedOut(true);
+            held.current = false;
             setStatus('signed-out');
             setSession(null);
             setApproval(null);
@@ -258,6 +275,8 @@ export function DriveProvider({ children }: { children: ReactNode }) {
             setTenant(null);
             return;
         }
+        held.current = true;
+        setSignedOut(false);
         let cancelled = false;
         let offState: (() => void) | undefined;
         setStatus('connecting');
@@ -304,6 +323,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
             link?: { billingGrant?: string; methods?: readonly ('wallet' | 'passkey' | 'social')[] }
         ) => {
             setError(null);
+            connecting.current = true;
             try {
                 await auth.connect(el, {
                     ...(attributes?.length ? { attributes } : {}),
@@ -320,6 +340,8 @@ export function DriveProvider({ children }: { children: ReactNode }) {
                 // (the wallet may have gone through an install or import
                 // detour that outlived the ceremony session).
                 throw e;
+            } finally {
+                connecting.current = false;
             }
         },
         [auth]
@@ -372,7 +394,11 @@ export function DriveProvider({ children }: { children: ReactNode }) {
         setAttempt((n) => n + 1);
     }, []);
 
-    const signOut = useCallback(() => {
+    const signInAgain = useCallback(() => setSignedOut(false), []);
+
+    const signOut = useCallback((opts?: { again?: boolean }) => {
+        held.current = false;
+        setSignedOut(!opts?.again);
         void auth.signOut();
         setSession(null);
         setMe(null);
@@ -398,6 +424,8 @@ export function DriveProvider({ children }: { children: ReactNode }) {
                 signInInto,
                 connectInto,
                 signOut,
+                signedOut,
+                signInAgain,
                 reconnect,
                 holderToken: driveToken
             }}

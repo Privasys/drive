@@ -837,8 +837,16 @@ func TestPublicLinkPreviewTakesTheKeyNotTheSecret(t *testing.T) {
 	if code, _ := post(link["id"].(string), link["secret"].(string)); code != http.StatusNotFound {
 		t.Fatalf("secret as key: %d", code)
 	}
-	if code, _ := post("no-such-link", linkPreviewKey(raw)); code != http.StatusNotFound {
-		t.Fatalf("unknown link: %d", code)
+	unknown, unknownBody := post("no-such-link", linkPreviewKey(raw))
+	if unknown != http.StatusNotFound || unknownBody["code"] != "link_gone" {
+		t.Fatalf("unknown link: %d %v", unknown, unknownBody)
+	}
+	// A revoked link answers exactly as one that never was.
+	if code, b := doReq(t, bearerReq(t, "DELETE", ts.URL+"/v1/tenants/"+tenantID+"/grants/"+link["id"].(string), owner, "")); code >= 300 {
+		t.Fatalf("revoke: %d %s", code, b)
+	}
+	if code, b := post(link["id"].(string), linkPreviewKey(raw)); code != unknown || fmt.Sprint(b) != fmt.Sprint(unknownBody) {
+		t.Fatalf("revoked link: %d %v", code, b)
 	}
 }
 

@@ -11,7 +11,7 @@ import { DIRECT_SIGN_IN_REFUSED, useDrive } from '~/lib/use-drive';
 // and reactions to three outcomes: ready (drive bootstraps), cancelled
 // (a quiet closed panel with a way back in), error (banner with retry).
 export function SignInGate() {
-    const { status, error, approval, connectInto, signOut } = useDrive();
+    const { status, error, approval, connectInto, signOut, signedOut, signInAgain } = useDrive();
     const ceremonyRef = useRef<HTMLDivElement>(null);
     const started = useRef(false);
     const [closed, setClosed] = useState(false);
@@ -31,9 +31,9 @@ export function SignInGate() {
     }, [connectInto]);
 
     useEffect(() => {
-        if (status !== 'signed-out' || closed) return;
+        if (status !== 'signed-out' || closed || signedOut) return;
         start();
-    }, [status, closed, start]);
+    }, [status, closed, signedOut, start]);
 
     if (status === 'misconfigured') {
         return (
@@ -45,19 +45,24 @@ export function SignInGate() {
         );
     }
 
-    if (closed) {
+    if (closed || (signedOut && status === 'signed-out')) {
         return (
             <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center" style={{ background: 'var(--drv-surface)' }}>
                 <h1 className="text-xl font-semibold" style={{ color: 'var(--drv-text)' }}>
-                    Sign-in closed
+                    {signedOut ? 'You are signed out' : 'Sign-in closed'}
                 </h1>
                 <p className="max-w-sm text-sm" style={{ color: 'var(--drv-text-muted)' }}>
-                    You need to sign in with Privasys ID to open your drive.
+                    {signedOut
+                        ? 'Sign in with Privasys ID to open your drive again.'
+                        : 'You need to sign in with Privasys ID to open your drive.'}
                 </p>
                 {/* Clearing `closed` remounts the ceremony container; the
                     effect then restarts connect() against it. */}
                 <button
-                    onClick={() => setClosed(false)}
+                    onClick={() => {
+                        setClosed(false);
+                        signInAgain();
+                    }}
                     className="drv-btn-primary rounded-full px-6 py-2.5 text-[15px]"
                 >
                     Sign in
@@ -75,7 +80,7 @@ export function SignInGate() {
                         // Signing out drops the refused session; the gate
                         // then runs a fresh sign-in.
                         <button
-                            onClick={signOut}
+                            onClick={() => signOut({ again: true })}
                             className="shrink-0 rounded-full border border-red-500/40 px-3 py-1 text-xs font-medium hover:bg-red-500/10"
                         >
                             Sign in again

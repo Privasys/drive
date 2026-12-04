@@ -85,7 +85,7 @@ export function DriveApp() {
                 <Navbar
                     brandSuffix="Drive"
                     fullWidth
-                    trailing={<UserMenu name={name} email={me?.email} onSignOut={signOut} note="Signed in without the Privasys Wallet" />}
+                    trailing={<UserMenu name={name} email={me?.email} onSignOut={() => signOut()} note="Signed in without the Privasys Wallet" />}
                 />
                 <main className="flex min-w-0 flex-1 flex-col pt-14" style={{ background: 'var(--drv-surface-2)' }}>
                     {shared}
@@ -142,7 +142,7 @@ export function DriveApp() {
                         >
                             <ShieldCheck /> Sealed and attested
                         </span>
-                        <UserMenu name={name} email={me?.email} onSignOut={signOut} />
+                        <UserMenu name={name} email={me?.email} onSignOut={() => signOut()} />
                     </div>
                 }
             />

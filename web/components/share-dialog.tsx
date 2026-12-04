@@ -193,8 +193,7 @@ export function ShareDialog({
 
     // What one visitor proving the chosen paid attributes costs the sharer,
     // when any is chosen and every price is known.
-    const paidChosen =
-        mode === 'restricted' && !!offered && reqAttrs.some((k) => offered.some((a) => a.key === k && isBillable(a)));
+    const paidChosen = mode === 'restricted' && !!offered && paidKeys(offered, reqAttrs).length > 0;
     const perVisit = paidChosen && offered ? disclosureCost(prices, offered, reqAttrs) : undefined;
     const spendLimit = typedLimit ?? defaultSpendLimit(perVisit);
     const limitCredits = spendLimit.trim() === '' ? undefined : Math.round(Number(spendLimit) * CREDITS_PER_GBP);

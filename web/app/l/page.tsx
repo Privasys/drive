@@ -59,7 +59,7 @@ export default function LinkPage() {
 }
 
 function LinkLanding() {
-    const { status, error: driveError, session, approval, me, signInInto, reconnect, signOut } = useDrive();
+    const { status, error: driveError, session, approval, me, signInInto, reconnect, signOut, signedOut, signInAgain } = useDrive();
     // A Drive session that failed, or is taking far longer than it should,
     // is shown for what it is, with a way out. This page used to render
     // only its own errors, so a connection that never came up read as
@@ -120,6 +120,10 @@ function LinkLanding() {
     // when Drive did not answer: the page then falls back to an older
     // address's hint, or to signing in first and stepping up after.
     const [preview, setPreview] = useState<LinkPreview | null | undefined>(undefined);
+    // Drive says the link opens nothing for a new visitor. Someone it already
+    // let in may still open it, which only their sign-in can tell, so that
+    // stays one click away.
+    const [gone, setGone] = useState(false);
     useEffect(() => {
         let live = true;
         if (!params.id || !params.secret) {
@@ -129,7 +133,11 @@ function LinkLanding() {
         linkPreviewKey(params.secret)
             .then((k) => previewLinkPublic(params.id, k))
             .catch(() => null)
-            .then((p) => live && setPreview(p));
+            .then((p) => {
+                if (!live) return;
+                setGone(p === 'gone');
+                setPreview(p === 'gone' ? null : p);
+            });
         return () => {
             live = false;
         };
@@ -209,7 +217,7 @@ function LinkLanding() {
 
     useEffect(() => {
         if (status !== 'signed-out' || ceremonyError || started.current || !ceremonyRef.current) return;
-        if (preview === undefined || opensWithLink) return;
+        if (preview === undefined || opensWithLink || gone || signedOut) return;
         started.current = true;
         const ask = preview
             ? preview.mode === 'restricted'
@@ -220,7 +228,7 @@ function LinkLanding() {
             started.current = false;
             setCeremonyError('The sign-in did not complete. Scan the code again to open the link.');
         });
-    }, [status, signInInto, ceremonyError, params.attrs, preview, askable, linkSignIn, opensWithLink]);
+    }, [status, signInInto, ceremonyError, params.attrs, preview, askable, linkSignIn, opensWithLink, gone, signedOut]);
 
     // Restricted-link step-up: re-run the ceremony requesting exactly the
     // attributes the link requires, then resolve + redeem again.
@@ -426,6 +434,38 @@ function LinkLanding() {
                                 This link is incomplete. Ask the sender for the full link.
                             </p>
                         </Card>
+                    ) : status === 'signed-out' && gone && !stepUp ? (
+                        <Card>
+                            <div className="py-4 text-center">
+                                <div className="text-lg font-semibold">This link no longer works</div>
+                                <p className="mt-2 text-sm" style={{ color: 'var(--drv-text-muted)' }}>
+                                    The sender may have revoked it, or it has expired or already been used. Ask
+                                    them for a new link.
+                                </p>
+                                <button
+                                    onClick={() => {
+                                        setGone(false);
+                                        signInAgain();
+                                    }}
+                                    className="mt-5 text-xs underline"
+                                    style={{ color: 'var(--drv-text-muted)' }}
+                                >
+                                    Already given access with this link? Sign in
+                                </button>
+                            </div>
+                        </Card>
+                    ) : status === 'signed-out' && signedOut && !opensWithLink && !linkOnly && !stepUp ? (
+                        <Card>
+                            <div className="py-4 text-center">
+                                <div className="text-lg font-semibold">You are signed out</div>
+                                <p className="mt-2 text-sm" style={{ color: 'var(--drv-text-muted)' }}>
+                                    Sign in again to open this link.
+                                </p>
+                                <button onClick={signInAgain} className="drv-btn-primary mt-5 rounded-full px-5 py-2 text-sm">
+                                    Sign in
+                                </button>
+                            </div>
+                        </Card>
                     ) : (status === 'signed-out' && !opensWithLink && !linkOnly) || stepUp ? (
                         <Card>
                             <div className="mb-3 text-center">
@@ -487,7 +527,7 @@ function LinkLanding() {
                                     </button>
                                     {/* Signing out drops the stuck session; the
                                         page then shows the wallet sign-in. */}
-                                    <button onClick={signOut} className="drv-btn-primary rounded-full px-4 py-1.5 text-sm">
+                                    <button onClick={() => signOut({ again: true })} className="drv-btn-primary rounded-full px-4 py-1.5 text-sm">
                                         Sign in again
                                     </button>
                                 </div>

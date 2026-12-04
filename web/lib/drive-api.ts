@@ -625,16 +625,21 @@ export interface LinkPreview {
  * Ask the link's requirements before any session exists, on Drive's public
  * surface. The secret never crosses that clear leg: `previewKey` is derived
  * from it (lib/share-link-url). Null when Drive does not answer, and the page
- * then falls back to signing in first and asking after.
+ * then falls back to signing in first and asking after. 'gone' when Drive
+ * answers that the link opens nothing for a new visitor: revoked, expired,
+ * used, or never a link.
  */
-export async function previewLinkPublic(linkID: string, previewKey: string): Promise<LinkPreview | null> {
+export async function previewLinkPublic(linkID: string, previewKey: string): Promise<LinkPreview | 'gone' | null> {
     try {
         const res = await fetch('/v1/public/links/preview', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id: linkID, key: previewKey })
         });
-        if (!res.ok) return null;
+        if (!res.ok) {
+            const body = (await res.json().catch(() => null)) as { code?: string } | null;
+            return res.status === 404 && body?.code === 'link_gone' ? 'gone' : null;
+        }
         return (await res.json()) as LinkPreview;
     } catch {
         return null;

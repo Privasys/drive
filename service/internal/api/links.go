@@ -693,7 +693,8 @@ func linkPreviewKey(secret []byte) string {
 // What the gateway sees is therefore the link id, the preview key, the
 // attribute names and the billing grant. It cannot open the link. The most
 // it could do is spend the grant, which costs the visitor a re-arm from the
-// sharer; every failure answers the same 404.
+// sharer; every failure answers the same 404, whose code tells the page that
+// Drive itself says so: the link opens nothing for a new visitor.
 func (s *Server) handlePublicLinkPreview(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID  string `json:"id"`
@@ -706,17 +707,17 @@ func (s *Server) handlePublicLinkPreview(w http.ResponseWriter, r *http.Request)
 	g, err := s.Grants.Get(r.Context(), strings.TrimSpace(req.ID))
 	if err != nil || g.Subject != grants.SubjectLink || !g.IsActive(time.Now().UTC()) ||
 		!s.grantHonoured(r.Context(), g, g.NodeID) {
-		httpError(w, http.StatusNotFound, errLinkSecret)
+		linkGone(w)
 		return
 	}
 	var meta linkMeta
 	if err := json.Unmarshal([]byte(g.Meta), &meta); err != nil || meta.Secret == "" {
-		httpError(w, http.StatusNotFound, errLinkSecret)
+		linkGone(w)
 		return
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(meta.Secret)
 	if err != nil || !hmac.Equal([]byte(linkPreviewKey(raw)), []byte(strings.TrimSpace(req.Key))) {
-		httpError(w, http.StatusNotFound, errLinkSecret)
+		linkGone(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, previewOf(g, &meta))
@@ -1276,6 +1277,11 @@ func splitScopeStrings(s string) []grants.Scope {
 		out = []grants.Scope{grants.ScopeRead}
 	}
 	return out
+}
+
+// linkGone is the public preview's one refusal.
+func linkGone(w http.ResponseWriter) {
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": errLinkSecret.Error(), "code": "link_gone"})
 }
 
 func writeLinkError(w http.ResponseWriter, err error) {
