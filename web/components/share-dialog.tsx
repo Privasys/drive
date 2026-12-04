@@ -264,7 +264,7 @@ export function ShareDialog({
         }
     };
 
-    // Best effort: a payment left behind charges nothing without its link.
+    // Best effort: the link itself is gone, so no new visitor is handed it.
     const withdraw = (grantID: string) =>
         token()
             .then((t) => withdrawPayment(t, grantID))

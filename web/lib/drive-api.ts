@@ -440,7 +440,8 @@ export interface ShareLink {
     one_off?: boolean;
     /** The most its paid attributes may cost the sharer in total, in credits. */
     spend_limit_credits?: number;
-    /** The payment behind its paid attributes, withdrawn when it is revoked. */
+    /** The payment behind its paid attributes, withdrawn when it is revoked.
+     * Only its creator is told. */
     billing_grant?: string;
 }
 

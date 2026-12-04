@@ -156,6 +156,40 @@ func TestRenewingALinksPayment(t *testing.T) {
 	}
 }
 
+// The payment behind a link is told to its creator alone: anyone else who may
+// share the item sees the link, and could otherwise charge them with it.
+func TestOnlyTheCreatorIsToldThePayment(t *testing.T) {
+	ts, _, _ := billedServer(t)
+	const owner, member = "user-1", "user-2"
+	code, b := doReq(t, bearerReq(t, "POST", ts.URL+"/v1/tenants", owner, `{"kind":"enterprise","name":"Team"}`))
+	if code != 201 {
+		t.Fatalf("workspace: %d %s", code, b)
+	}
+	var tenant struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(b, &tenant)
+	if code, b := doReq(t, bearerReq(t, "POST", ts.URL+"/v1/tenants/"+tenant.ID+"/members", owner,
+		`{"user_sub":"`+member+`","role":"contributor"}`)); code/100 != 2 {
+		t.Fatalf("member: %d %s", code, b)
+	}
+	path := fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenant.ID, mkFolder(t, ts.URL, tenant.ID, owner, "shared", ""))
+	if code, b := doReq(t, sealedReq(t, "POST", path, owner, "",
+		`{"mode":"restricted","required_attributes":["document_valid"],"billing":`+funding(testGrant, "privasys:document_valid=30")+`}`)); code != 201 {
+		t.Fatalf("create: %d %s", code, b)
+	}
+	for sub, want := range map[string]string{owner: testGrant, member: ""} {
+		code, b := doReq(t, sealedReq(t, "GET", path, sub, "", ""))
+		var out struct {
+			Links []linkView `json:"links"`
+		}
+		_ = json.Unmarshal(b, &out)
+		if code != 200 || len(out.Links) != 1 || out.Links[0].BillingGrant != want {
+			t.Fatalf("%s: %d %s", sub, code, b)
+		}
+	}
+}
+
 // A visitor on a sealed session hands over the proof itself: the token
 // privasys.id mints for an app carries nothing a sign-in disclosed.
 // Anything that is not a proof buys nothing.

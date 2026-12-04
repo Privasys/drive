@@ -492,8 +492,9 @@ type linkView struct {
 	BillingExpires string   `json:"billing_grant_expires_at,omitempty"`
 	OneOff         bool     `json:"one_off,omitempty"`
 	SpendLimit     int64    `json:"spend_limit_credits,omitempty"`
-	// BillingGrant is the payment authorisation behind the link, which the
-	// sharer's client withdraws when it revokes the link.
+	// BillingGrant is the payment authorisation behind the link, for its
+	// creator alone: only they can withdraw it, which their client does when
+	// it revokes the link, and anyone who holds it can have them charged.
 	BillingGrant string `json:"billing_grant,omitempty"`
 }
 
@@ -532,7 +533,9 @@ func (s *Server) handleListLinks(w http.ResponseWriter, r *http.Request, p *Prin
 			BillingExpires: meta.BillingExpires,
 			OneOff:         meta.OneOff,
 			SpendLimit:     meta.SpendLimitCredits,
-			BillingGrant:   meta.BillingGrant,
+		}
+		if g.CreatedBy == p.Sub {
+			lv.BillingGrant = meta.BillingGrant
 		}
 		if g.ExpiresAt != nil {
 			iso := g.ExpiresAt.UTC().Format(time.RFC3339)
@@ -805,14 +808,25 @@ func (s *Server) handleRearmLinkBilling(w http.ResponseWriter, r *http.Request, 
 	// Re-price against the attributes the link already commits to, not
 	// against anything the caller sends: re-arming funds the share that
 	// exists, it does not redefine it.
+	// Read again under the lock, so of two renewals at once the second
+	// records the grant the first put there.
+	s.linkFundMu.Lock()
+	defer s.linkFundMu.Unlock()
+	if g, err = s.Grants.Get(r.Context(), g.ID); err != nil || !g.IsActive(time.Now().UTC()) {
+		httpError(w, http.StatusNotFound, errLinkSecret)
+		return
+	}
+	meta = linkMeta{}
+	if err := json.Unmarshal([]byte(g.Meta), &meta); err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
 	prior := meta.BillingGrant
 	if req.Billing != nil {
 		if s.marketClient() == nil {
 			writeMarketError(w, errNoMarket)
 			return
 		}
-		s.linkFundMu.Lock()
-		defer s.linkFundMu.Unlock()
 		if err := s.renewFunding(r.Context(), &meta, req.Billing); err != nil {
 			writeMarketError(w, err)
 			return
