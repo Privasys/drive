@@ -98,9 +98,10 @@ func (s *Server) handleFinalizeConversation(w http.ResponseWriter, r *http.Reque
 	resolved := s.resolveChips(r.Context(), p, tenantID, req.Provenance)
 
 	prompt := buildDigestPrompt(conv.Name, string(transcript), resolved)
-	body, gerr := chat.Complete(r.Context(), prompt, 2048)
+	body, gerr := chat.Complete(withSpendSubject(r.Context(), p.Sub), prompt, 2048)
 	if gerr != nil {
-		httpError(w, http.StatusBadGateway, fmt.Errorf("digest generation failed: %w", gerr))
+		status, err := inferenceError(gerr)
+		httpError(w, status, fmt.Errorf("digest generation failed: %w", err))
 		return
 	}
 	// Validate the model's citations against the resolved allow-list;

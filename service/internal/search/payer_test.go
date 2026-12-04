@@ -66,7 +66,7 @@ func TestNoPayerParksTheFileWithoutCallingOut(t *testing.T) {
 }
 
 // With a payer, every paid call carries it: that is what the embedder's and
-// summariser's Decorate hooks turn into a spend token.
+// summariser's HTTP client turns into a spend token.
 func TestPayerTravelsWithThePaidCalls(t *testing.T) {
 	ops := newFakeOps()
 	emb := &recordingEmbedder{}

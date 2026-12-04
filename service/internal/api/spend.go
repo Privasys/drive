@@ -8,15 +8,17 @@ package api
 // the acting user, so a harness carrying a spend token needs no
 // on-behalf-of header; the header stays accepted during the dual run.
 //
-// Outbound: a query-time embedding (a user's search, or the assistant's
-// scoped search) is inference the USER pays for. Drive fetches a spend
-// token for that user from the identity provider (the user allowed Drive
-// to spend at sign-in) and decorates the fleet call with it. Indexing has
-// no acting user and stays the Drive owner's cost, as before.
+// Outbound: every call to the inference service names the person who pays,
+// with a spend token Drive fetches for them from the identity provider (they
+// allowed Drive to spend at sign-in): whoever searches, or whoever an
+// assistant searches for; whoever asks for a digest; and a drive's owner for
+// the indexing and summaries of its files. A call with nobody to pay is never
+// sent (payerTransport).
 
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -53,7 +55,6 @@ func spendSubjectFrom(ctx context.Context) string {
 var (
 	spendOnce      sync.Once
 	spendSignerVal *spend.Signer
-	spendNoConsent sync.Map // sub → time.Time
 )
 
 // spendSigner returns the process-wide signer, armed from the runtime's
@@ -77,28 +78,101 @@ func spendSigner() *spend.Signer {
 	return spendSignerVal
 }
 
-// spendDecorate is the FleetEmbedder hook: name the acting user, when the
-// context carries one and they allowed Drive to spend.
-func spendDecorate(ctx context.Context, req *http.Request) {
-	sub := spendSubjectFrom(ctx)
-	s := spendSigner()
-	if s == nil || sub == "" {
-		return
+// spender is the part of the spend signer a paid call needs.
+type spender interface {
+	Decorate(ctx context.Context, req *http.Request, sub string) error
+	Forget(sub string)
+}
+
+// spendSource is the signer, or nil off the platform, where calls go out with
+// no payer. Swappable in tests.
+var spendSource = func() spender {
+	if s := spendSigner(); s != nil {
+		return s
 	}
-	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	err := s.Decorate(dctx, req, sub)
-	if err == nil {
-		return
+	return nil
+}
+
+var (
+	errPayerUnknown = errors.New("could not check who pays for this: try again in a moment")
+	// errSpendNotAllowed is read by people. Signing in again is where the
+	// wallet asks them.
+	errSpendNotAllowed = errors.New("this uses Privasys credits, and you have not allowed Drive to spend yours: " +
+		"sign out of Drive, then sign in again and allow it in your Privasys Wallet")
+)
+
+// payerTransport puts the paying person's spend token on every call to the
+// inference service, and sends nothing without one.
+//
+// A token outlives the consent behind it: once the person has withdrawn that,
+// the service refuses the call, and it goes on doing so after they allow Drive
+// again, because the cached token names the old consent. So a refused call
+// drops the token and is repeated once with a new one. If there is none to be
+// had, the person has not allowed it.
+type payerTransport struct{ base http.RoundTripper }
+
+func (t payerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
 	}
-	if errors.Is(err, spend.ErrNoConsent) {
-		if last, ok := spendNoConsent.Load(sub); !ok || time.Since(last.(time.Time)) > 10*time.Minute {
-			spendNoConsent.Store(sub, time.Now())
-			log.Printf("spend: user %.8s… has not allowed Drive to spend their credits; fleet call goes out as Drive", sub)
+	sp := spendSource()
+	if sp == nil {
+		return base.RoundTrip(req)
+	}
+	sub := spendSubjectFrom(req.Context())
+	paid, err := payFor(sp, req, sub)
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
 		}
-		return
+		return nil, err
 	}
-	log.Printf("spend: token for %.8s… unavailable (%v); fleet call goes out as Drive", sub, err)
+	resp, err := base.RoundTrip(paid)
+	if err != nil || (resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden) ||
+		(req.Body != nil && req.GetBody == nil) {
+		return resp, err
+	}
+	sp.Forget(sub)
+	again, err := payFor(sp, req, sub)
+	if err == nil && req.GetBody != nil {
+		again.Body, err = req.GetBody()
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	return base.RoundTrip(again)
+}
+
+// payFor is req with sub's spend token on it.
+func payFor(sp spender, req *http.Request, sub string) (*http.Request, error) {
+	if sub == "" {
+		return nil, errors.New("spend: a call to the inference service named nobody to pay for it")
+	}
+	out := req.Clone(req.Context())
+	ctx, cancel := context.WithTimeout(req.Context(), 10*time.Second)
+	defer cancel()
+	err := sp.Decorate(ctx, out, sub)
+	if err != nil && !errors.Is(err, spend.ErrNoConsent) {
+		log.Printf("spend: token for %.8s… unavailable: %v", sub, err)
+		return nil, errPayerUnknown
+	}
+	return out, err
+}
+
+// inferenceError is how a failed call to the inference service is answered:
+// with what to do about it when it was never paid for.
+func inferenceError(err error) (int, error) {
+	switch {
+	case errors.Is(err, spend.ErrNoConsent):
+		return http.StatusPaymentRequired, errSpendNotAllowed
+	case errors.Is(err, errPayerUnknown):
+		return http.StatusServiceUnavailable, errPayerUnknown
+	default:
+		return http.StatusBadGateway, err
+	}
 }
 
 // handleSpendKeys serves the app's spend-key JWKS at spend.WellKnownPath.
@@ -169,44 +243,4 @@ func pickPayer(ctx context.Context, members []*store.Member, canPay func(context
 		}
 	}
 	return "", errNoIndexPayer
-}
-
-// errSearchNotAllowed is what a person reads when their search cannot be paid
-// for. Signing in again is where the wallet asks them.
-var errSearchNotAllowed = errors.New("Searching your files by meaning uses Privasys credits, and you have not allowed Drive to spend yours. " + //nolint:staticcheck // shown to people as it is
-	"Sign out of Drive, then sign in again and allow it in your Privasys Wallet")
-
-var errSearchPayerUnknown = errors.New("could not check that Drive may spend your credits on this search: try again in a moment")
-
-// maySpend asks whether Drive may spend a person's credits: nil when it may,
-// spend.ErrNoConsent when they have not allowed it. Swappable in tests.
-var maySpend = func(ctx context.Context, sub string) error {
-	signer := spendSigner()
-	if signer == nil {
-		return nil
-	}
-	_, err := signer.Token(ctx, sub)
-	return err
-}
-
-// searchPayer refuses a search nobody has agreed to pay for, before anything
-// is sent to the inference service. The person searching pays, or whoever an
-// assistant searches for; a call that named nobody would be billed to Drive
-// itself. Without an inference service there is nothing to pay.
-func (s *Server) searchPayer(ctx context.Context) (int, error) {
-	if cfg := s.CurrentConfig(); cfg == nil || cfg.EmbeddingsBaseURL == "" {
-		return 0, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	err := maySpend(ctx, spendSubjectFrom(ctx))
-	switch {
-	case err == nil:
-		return 0, nil
-	case errors.Is(err, spend.ErrNoConsent):
-		return http.StatusPaymentRequired, errSearchNotAllowed
-	default:
-		log.Printf("spend: search refused, payer unknown: %v", err)
-		return http.StatusServiceUnavailable, errSearchPayerUnknown
-	}
 }

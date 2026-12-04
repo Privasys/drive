@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Privasys/drive/service/internal/config"
 	"github.com/Privasys/drive/service/internal/crypto"
@@ -116,8 +117,7 @@ func (s *Server) activeEmbedder() search.Embedder {
 	}
 	return &search.FleetEmbedder{
 		BaseURL: cfg.EmbeddingsBaseURL, Model: model, APIKey: cfg.EmbeddingsAPIKey,
-		Client:   s.pinnedFleetClient(cfg),
-		Decorate: spendDecorate,
+		Client: s.payingFleetClient(cfg),
 	}
 }
 
@@ -135,6 +135,16 @@ func (s *Server) pinnedFleetClient(cfg *config.Config) *http.Client {
 	return &http.Client{Transport: unarmedPinTransport{}}
 }
 
+// payingFleetClient is pinnedFleetClient with a payer on every call.
+func (s *Server) payingFleetClient(cfg *config.Config) *http.Client {
+	hc := http.Client{Timeout: 120 * time.Second}
+	if pinned := s.pinnedFleetClient(cfg); pinned != nil {
+		hc = *pinned
+	}
+	hc.Transport = payerTransport{base: hc.Transport}
+	return &hc
+}
+
 // activeReranker resolves the §8.4 rerank leg: nil unless a rerank model
 // is configured beside the fleet endpoint. Same host, same pin.
 func (s *Server) activeReranker() *search.FleetReranker {
@@ -144,8 +154,7 @@ func (s *Server) activeReranker() *search.FleetReranker {
 	}
 	return &search.FleetReranker{
 		BaseURL: cfg.EmbeddingsBaseURL, Model: cfg.RerankModel, APIKey: cfg.EmbeddingsAPIKey,
-		Client:   s.pinnedFleetClient(cfg),
-		Decorate: spendDecorate,
+		Client: s.payingFleetClient(cfg),
 	}
 }
 
@@ -177,8 +186,7 @@ func (s *Server) activeChat() *search.FleetChat {
 	}
 	return &search.FleetChat{
 		BaseURL: cfg.EmbeddingsBaseURL, Model: cfg.ChatModel, APIKey: cfg.EmbeddingsAPIKey,
-		Client:   s.pinnedFleetClient(cfg),
-		Decorate: spendDecorate,
+		Client: s.payingFleetClient(cfg),
 	}
 }
 
@@ -431,13 +439,11 @@ type searchHitJSON struct {
 }
 
 func (s *Server) semanticSearch(ctx context.Context, tenantID, q string, topK int) (searchResult, int, error) {
-	if status, err := s.searchPayer(ctx); err != nil {
-		return searchResult{}, status, err
-	}
 	emb := s.activeEmbedder()
 	vecs, err := emb.Embed(ctx, []string{q}, search.Query)
 	if err != nil {
-		return searchResult{}, http.StatusBadGateway, err
+		status, err := inferenceError(err)
+		return searchResult{}, status, err
 	}
 	rr := s.activeReranker()
 	hits, err := s.Store.SearchEmbeddings(ctx, tenantID, emb.Space(), vecs[0], recallLimit(topK, rr != nil))

@@ -256,9 +256,6 @@ func (s *Server) nodeInAIScope(ctx context.Context, tenantID, nodeID string) boo
 // semanticSearchScoped runs the search restricted to the AI-scoped node
 // set (§8.7). Used when a caller requests assistant-scoped search.
 func (s *Server) semanticSearchScoped(ctx context.Context, tenantID, q string, topK int) (searchResult, int, error) {
-	if status, err := s.searchPayer(ctx); err != nil {
-		return searchResult{}, status, err
-	}
 	allow, err := s.aiScopeNodeSet(ctx, tenantID)
 	if err != nil {
 		return searchResult{}, http.StatusInternalServerError, err
@@ -266,7 +263,8 @@ func (s *Server) semanticSearchScoped(ctx context.Context, tenantID, q string, t
 	emb := s.activeEmbedder()
 	vecs, err := emb.Embed(ctx, []string{q}, search.Query)
 	if err != nil {
-		return searchResult{}, http.StatusBadGateway, err
+		status, err := inferenceError(err)
+		return searchResult{}, status, err
 	}
 	rr := s.activeReranker()
 	hits, err := s.Store.SearchEmbeddingsScoped(ctx, tenantID, emb.Space(), vecs[0], recallLimit(topK, rr != nil), allow)
