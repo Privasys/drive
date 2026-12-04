@@ -29,7 +29,7 @@ import {
     type CanonicalAttribute
 } from '@privasys/auth';
 import { PrivasysAttributePicker } from '@privasys/auth/react';
-import { authorisePayment, fetchPrices, paidKeys, withdrawPayment } from '~/lib/attribute-market';
+import { authorisePayment, defaultSpendLimit, fetchPrices, paidKeys, withdrawPayment } from '~/lib/attribute-market';
 import { useAuth } from '~/lib/privasys-auth';
 import { attributeLabel, loadReferential, loadShareAttributes, type ShareAttribute } from '~/lib/share-attributes';
 import { buildLinkURL } from '~/lib/share-link-url';
@@ -108,10 +108,11 @@ export function ShareDialog({
     const [copied, setCopied] = useState<string | null>(null); // link id last copied
     // Whether the link serves several people or closes once it has let one
     // in, and, for a reusable link that requires paid attributes, the most
-    // the sharer agrees to pay for it in total (pounds, as typed; empty is no
-    // limit).
+    // the sharer agrees to pay for it in total, in pounds. Null until they
+    // type in the field, which then shows a default that follows what they
+    // choose; empty is no limit.
     const [uses, setUses] = useState<'many' | 'once'>('many');
-    const [spendLimit, setSpendLimit] = useState('');
+    const [typedLimit, setTypedLimit] = useState<string | null>(null);
 
     // Whether a link here can require a paid attribute, which Drive knows, and
     // at what price, which the platform does. Null while it loads. Without a
@@ -195,12 +196,14 @@ export function ShareDialog({
     const paidChosen =
         mode === 'restricted' && !!offered && reqAttrs.some((k) => offered.some((a) => a.key === k && isBillable(a)));
     const perVisit = paidChosen && offered ? disclosureCost(prices, offered, reqAttrs) : undefined;
+    const spendLimit = typedLimit ?? defaultSpendLimit(perVisit);
     const limitCredits = spendLimit.trim() === '' ? undefined : Math.round(Number(spendLimit) * CREDITS_PER_GBP);
     const limitInvalid =
         paidChosen &&
         uses === 'many' &&
-        limitCredits !== undefined &&
-        (!Number.isFinite(limitCredits) || limitCredits <= 0 || (perVisit !== undefined && limitCredits < perVisit));
+        (limitCredits === undefined
+            ? typedLimit === null // no limit is theirs to choose, never a price we do not know
+            : !Number.isFinite(limitCredits) || limitCredits <= 0 || (perVisit !== undefined && limitCredits < perVisit));
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -430,14 +433,14 @@ export function ShareDialog({
                         {paidChosen && uses === 'many' && (
                             <div className="mt-3">
                                 <label className="mb-1 block text-xs font-medium" style={{ color: 'var(--drv-text-muted)' }}>
-                                    Spending limit (optional)
+                                    Spending limit
                                 </label>
                                 <div className="flex items-center gap-2">
                                     <span className="text-sm">£</span>
                                     <input
                                         inputMode="decimal"
                                         value={spendLimit}
-                                        onChange={(e) => setSpendLimit(e.target.value.replace(/[^0-9.]/g, ''))}
+                                        onChange={(e) => setTypedLimit(e.target.value.replace(/[^0-9.]/g, ''))}
                                         placeholder="No limit"
                                         className="w-28 rounded-lg border px-3 py-1.5 text-sm outline-none"
                                         style={{ borderColor: limitInvalid ? 'rgb(239 68 68)' : 'var(--drv-border)', background: 'var(--drv-surface)' }}
@@ -448,7 +451,7 @@ export function ShareDialog({
                                         ? perVisit !== undefined
                                             ? `The limit must cover at least one visitor (${formatCredits(perVisit)}).`
                                             : 'Enter an amount in pounds.'
-                                        : 'You are charged only when a visitor actually proves what you require. Once the total reaches the limit, the link stops accepting new visitors.'}
+                                        : 'You are charged only when a visitor actually proves what you require. Once the total reaches the limit, the link stops accepting new visitors. Clear the field for no limit.'}
                                 </p>
                             </div>
                         )}

@@ -5,7 +5,7 @@
 // talks to the platform itself: it reads the prices there, authorises the
 // payment there, and hands Drive the authorisation's id and what it covers.
 
-import { isGovVerified, marketplaceKeyOf, type CanonicalAttribute } from '@privasys/auth';
+import { CREDITS_PER_GBP, isGovVerified, marketplaceKeyOf, type CanonicalAttribute } from '@privasys/auth';
 import { RUNTIME } from './runtime-config';
 
 /** One disclosure and what it costs, as the platform answers it. */
@@ -57,6 +57,19 @@ export function paidKeys(attrs: readonly CanonicalAttribute[], chosen: readonly 
         .filter((a) => chosen.includes(a.key) && isGovVerified(a))
         .map((a) => marketplaceKeyOf(a))
         .filter((k): k is string => !!k);
+}
+
+/** How many visitors the default spending limit of a reusable link pays for. */
+const DEFAULT_LIMIT_VISITORS = 20;
+
+/**
+ * The spending limit a reusable link starts with, in pounds as the field shows
+ * it: enough for twenty visitors, rounded up to the penny. Empty without a price.
+ */
+export function defaultSpendLimit(perVisitCredits: number | undefined): string {
+    if (!perVisitCredits || perVisitCredits <= 0) return '';
+    const pence = Math.ceil((perVisitCredits * DEFAULT_LIMIT_VISITORS * 100) / CREDITS_PER_GBP);
+    return (pence / 100).toFixed(2);
 }
 
 /**
