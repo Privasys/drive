@@ -3,6 +3,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DIRECT_SIGN_IN_REFUSED, useDrive } from '~/lib/use-drive';
 
+// Signed in, and the channel to the enclave not open yet: never an empty page.
+// The words wait a moment, so an ordinary load does not flash them.
+function Opening({ message }: { message: string | null }) {
+    const [waited, setWaited] = useState(0);
+    useEffect(() => {
+        const soon = setTimeout(() => setWaited(1), 600);
+        const late = setTimeout(() => setWaited(2), 10_000);
+        return () => {
+            clearTimeout(soon);
+            clearTimeout(late);
+        };
+    }, []);
+    if (!message && waited === 0) return null;
+    return (
+        <div role="status" className="mx-auto mt-[20vh] max-w-md px-6 text-center">
+            <div className="text-lg font-semibold" style={{ color: 'var(--drv-text)' }}>
+                Opening your drive…
+            </div>
+            {/* The wallet is asked to approve Drive (the first time, or again
+                after the enclave changed), or the enclave makes us wait. */}
+            <p className="mt-2 text-sm" style={{ color: 'var(--drv-text-muted)' }}>
+                {message ?? (waited === 2 ? 'This is taking longer than usual. It continues by itself, for up to a minute.' : '\u00a0')}
+            </p>
+        </div>
+    );
+}
+
 // Full-page sign-in gate. The auth SDK renders the ENTIRE surface (page
 // presentation, Option C): a templated header with Drive's logo and name,
 // the "Secured by Privasys ID" seal and a Close control; Drive's pitch in
@@ -95,16 +122,7 @@ export function SignInGate() {
                     )}
                 </div>
             )}
-            {status === 'connecting' && approval && (
-                // The wallet is asked to approve Drive: the first time, or
-                // again after the enclave changed.
-                <p
-                    className="mx-auto mt-6 max-w-md rounded-lg border px-4 py-3 text-center text-sm"
-                    style={{ borderColor: 'var(--drv-border)', color: 'var(--drv-text-muted)' }}
-                >
-                    {approval}
-                </p>
-            )}
+            {status === 'connecting' && <Opening message={approval} />}
             {/* The SDK gate fills the viewport (page presentation). */}
             <div ref={ceremonyRef} className="min-h-[640px] w-full flex-1" />
         </div>

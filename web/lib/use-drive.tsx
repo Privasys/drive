@@ -61,6 +61,13 @@ export const DIRECT_SIGN_IN_REFUSED = 'Your sign-in is not valid for Drive. Sign
 const DRIVE_AUDIENCE = RUNTIME.appId ? `app:${RUNTIME.appId.replace(/-/g, '')}` : undefined;
 
 
+// The enclave opens a limited number of channels a minute for one sign-in, and
+// every page load takes one: a few tabs and reloads use them up. The SDK waits
+// once and gives up; the page waits the minute out.
+const BUSY_RETRY_MS = 10_000;
+const BUSY_TRIES = 6;
+export const BUSY = 'Drive was opened several times in the last minute. It opens here by itself in a moment.';
+
 /** What the wallet is asked to approve again, in words, or null for a first approval. */
 export function approvalMessage(reason: string | null): string {
     if (reason === 'workload-changed') return 'Privasys Drive was updated since you last approved it. Approve it in your Privasys Wallet to continue.';
@@ -113,7 +120,8 @@ interface DriveContextValue {
     error: string | null;
     /** The channel to Drive, once open. */
     session: AppChannel | null;
-    /** Set while the wallet is asked to approve Drive: the message to show. */
+    /** Set while the wallet is asked to approve Drive, or while the enclave
+     *  makes this page wait: the message to show. */
     approval: string | null;
     me: Me | null;
     profile: UserProfile | null;
@@ -205,6 +213,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
     // Bumped to open the channel again: a channel that signed out, or a retry.
     const [attempt, setAttempt] = useState(0);
     const connecting = useRef(false);
+    const busyTries = useRef(0);
     const [signedOut, setSignedOut] = useState(false);
     // Whether this page has held a session that nobody here has replaced yet.
     const held = useRef(false);
@@ -340,6 +349,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
         setSignedOut(false);
         let cancelled = false;
         let offState: (() => void) | undefined;
+        let again: ReturnType<typeof setTimeout> | undefined;
         setStatus('connecting');
         setError(null);
         void auth
@@ -351,6 +361,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
             })
             .then(async (ch) => {
                 if (cancelled) return;
+                busyTries.current = 0;
                 setApproval(null);
                 // A channel that cannot continue (the session ended, or the
                 // enclave needs a new approval) is opened again.
@@ -361,12 +372,20 @@ export function DriveProvider({ children }: { children: ReactNode }) {
             })
             .catch((e: unknown) => {
                 if (cancelled) return;
+                if (e instanceof Error && e.message === 'rate-limited' && busyTries.current < BUSY_TRIES) {
+                    busyTries.current += 1;
+                    setApproval(BUSY);
+                    again = setTimeout(() => setAttempt((n) => n + 1), BUSY_RETRY_MS);
+                    return;
+                }
+                busyTries.current = 0;
                 setApproval(null);
                 setStatus('error');
                 setError(e instanceof Error ? e.message : 'Could not connect to Drive.');
             });
         return () => {
             cancelled = true;
+            clearTimeout(again);
             offState?.();
         };
     }, [signedIn, auth.loading, auth.app, host, bootstrap, stopAsking, attempt]);
