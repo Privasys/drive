@@ -805,7 +805,7 @@ func sealedReq(t *testing.T, method, url, sub, holderSub, body string) *http.Req
 // session exists, with a key derived from the secret rather than the
 // secret, and learns nothing about what the link opens.
 func TestPublicLinkPreviewTakesTheKeyNotTheSecret(t *testing.T) {
-	ts, _, _ := billedServer(t)
+	ts, srv, _ := billedServer(t)
 	const owner = "user-1"
 	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
 	link := createLink(t, ts.URL, tenantID, nodeID, owner,
@@ -847,6 +847,13 @@ func TestPublicLinkPreviewTakesTheKeyNotTheSecret(t *testing.T) {
 	}
 	if code, b := post(link["id"].(string), linkPreviewKey(raw)); code != unknown || fmt.Sprint(b) != fmt.Sprint(unknownBody) {
 		t.Fatalf("revoked link: %d %v", code, b)
+	}
+	// Drive unable to look is not a dead link.
+	if err := srv.Grants.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code, b := post(link["id"].(string), linkPreviewKey(raw)); code != http.StatusServiceUnavailable || b["code"] != nil {
+		t.Fatalf("no database: %d %v", code, b)
 	}
 }
 

@@ -693,8 +693,8 @@ func linkPreviewKey(secret []byte) string {
 // What the gateway sees is therefore the link id, the preview key, the
 // attribute names and the billing grant. It cannot open the link. The most
 // it could do is spend the grant, which costs the visitor a re-arm from the
-// sharer; every failure answers the same 404, whose code tells the page that
-// Drive itself says so: the link opens nothing for a new visitor.
+// sharer. Every link it may not preview answers the same 404, whose code
+// tells the page that the link opens nothing for a new visitor.
 func (s *Server) handlePublicLinkPreview(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID  string `json:"id"`
@@ -705,6 +705,11 @@ func (s *Server) handlePublicLinkPreview(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	g, err := s.Grants.Get(r.Context(), strings.TrimSpace(req.ID))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// Drive could not look: never "this link no longer works".
+		httpError(w, http.StatusServiceUnavailable, errors.New("the link could not be read; try again"))
+		return
+	}
 	if err != nil || g.Subject != grants.SubjectLink || !g.IsActive(time.Now().UTC()) ||
 		!s.grantHonoured(r.Context(), g, g.NodeID) {
 		linkGone(w)
