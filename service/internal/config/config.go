@@ -106,6 +106,13 @@ type Config struct {
 	// id, so a share that requires paid attributes cannot be funded until
 	// this is set; without it, required attributes stay self-asserted.
 	// Mutable ops setting.
+	//
+	// It is also the client a link's visitor signs in with (linkClientId,
+	// webui.go), and must stay so, and never be a tool client: a paid
+	// attribute's proof is made out to the subject that client sees, and is
+	// compared with the subject of the visitor's session, which is the same
+	// one only while both come from one client. A tool client's session
+	// carries the app's own subject instead, and every proof would be refused.
 	OIDCClientID string `json:"oidc_client_id,omitempty"`
 
 	// UIOrigin is the one address people open Drive at, a direct name
