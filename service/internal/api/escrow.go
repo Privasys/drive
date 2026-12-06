@@ -85,7 +85,8 @@ func (s *Server) handleRecoverTenant(w http.ResponseWriter, r *http.Request, p *
 		"recovery_id":     rec.ID,
 		"status":          rec.Status,
 		"ceremony_handle": s.ceremonyHandle(rec.ID),
-		"digest_hex":      recoveryDigest(rec.ID, rec.TenantID, rec.GranteeSub, rec.Reason),
+		"target":          recoveryTarget(rec),
+		"policy_version":  0,
 		"expires_at":      rec.ExpiresAt,
 	})
 }

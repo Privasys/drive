@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,7 +15,6 @@ import (
 
 	"github.com/Privasys/drive/service/internal/config"
 	"github.com/Privasys/drive/service/internal/oidc"
-	"github.com/Privasys/drive/service/internal/store"
 )
 
 // escrowedServer boots a full escrowed instance with a fake vault and
@@ -85,10 +86,10 @@ func TestRecoveryGateLifecycle(t *testing.T) {
 	}
 	var rec struct {
 		RecoveryID string `json:"recovery_id"`
-		DigestHex  string `json:"digest_hex"`
+		Target     string `json:"target"`
 	}
 	_ = json.Unmarshal(body, &rec)
-	if rec.RecoveryID == "" || rec.DigestHex == "" {
+	if rec.RecoveryID == "" || rec.Target == "" {
 		t.Fatalf("request response: %s", body)
 	}
 
@@ -173,36 +174,50 @@ func (f *fakeIssuerVerifier) Verify(_ context.Context, token string) (*oidc.Iden
 }
 
 // TestRecoveryCeremonyBinding exercises the privasys.id branch of the
-// approval verification: amr=webauthn is required and the vault_op
-// claim must bind THIS recovery's digest.
+// approval verification: amr=webauthn is required and the vault_op claim must
+// be the approval text for THIS recovery and this approver (formats §16).
 func TestRecoveryCeremonyBinding(t *testing.T) {
 	_, srv := escrowedServer(t,
 		`{"issuer":"https://acme.example","quorum":1,"approvers":["appr-a"]}`)
 	srv.DevMode = false // exercise the production branch
+	srv.Platform.AppID = "9e107d9d-52bb-4c2e-8f25-7673a955a0d1"
 	pol := &config.RecoveryPolicy{Issuer: config.DefaultIssuer, Quorum: 1, Approvers: []string{"appr-a"}}
-	rec := &store.Recovery{ID: "rid-1", TenantID: "t-1", GranteeSub: "rescuer", Reason: "dr"}
-	digest := recoveryDigest(rec.ID, rec.TenantID, rec.GranteeSub, rec.Reason)
+	rec := recoveryVector.rec
 	exp := time.Now().Add(2 * time.Minute).Unix()
+	app := srv.Platform.AppIDHex()
 
 	mkID := func(vaultOp string, amr []any) *oidc.Identity {
 		return &oidc.Identity{Sub: "appr-a", Issuer: config.DefaultIssuer, Claims: map[string]any{
 			"amr": amr, "vault_op": vaultOp, "nonce": "n-1", "exp": float64(exp),
 		}}
 	}
-	good := srv.ceremonyBinding(rec.ID, digest, "n-1", exp)
+	good, err := recoveryBindingV2(app, &rec, "appr-a", "n-1", exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := rec
+	other.ID = "4f2a6c1e-8b4d-4e2a-9c1f-0a1b2c3d4e5f"
+	otherOp, _ := recoveryBindingV2(app, &other, "appr-a", "n-1", exp)
+	// The form privasys.id issued before binding version 2.
+	v1digest := sha256.Sum256([]byte(strings.Join([]string{"privasys-drive-recovery/v1", rec.ID, rec.TenantID, rec.GranteeSub, rec.Reason}, "\n")))
+	v1 := sha256.Sum256([]byte(fmt.Sprintf("privasys-vault-approval/v1\napp:%s:recover:%s\n%s\n0\nn-1\n%d", app, rec.ID, hex.EncodeToString(v1digest[:]), exp)))
 	srv.recVer = map[string]oidc.Verifier{config.DefaultIssuer: &fakeIssuerVerifier{ids: map[string]*oidc.Identity{
 		"tok-good":    mkID(good, []any{"webauthn"}),
 		"tok-noamr":   mkID(good, nil),
-		"tok-otherop": mkID(srv.ceremonyBinding("other-rid", digest, "n-1", exp), []any{"webauthn"}),
+		"tok-otherop": mkID(otherOp, []any{"webauthn"}),
+		"tok-v1":      mkID(base64.RawURLEncoding.EncodeToString(v1[:]), []any{"webauthn"}),
 	}}}
 
-	if sub, jti, err := srv.verifyRecoveryApproval(context.Background(), pol, rec, "tok-good"); err != nil || sub != "appr-a" || !strings.HasPrefix(jti, "op:") {
+	if sub, jti, err := srv.verifyRecoveryApproval(context.Background(), pol, &rec, "tok-good"); err != nil || sub != "appr-a" || !strings.HasPrefix(jti, "op:") {
 		t.Fatalf("good ceremony: %q %q %v", sub, jti, err)
 	}
-	if _, _, err := srv.verifyRecoveryApproval(context.Background(), pol, rec, "tok-noamr"); err == nil {
+	if _, _, err := srv.verifyRecoveryApproval(context.Background(), pol, &rec, "tok-noamr"); err == nil {
 		t.Fatal("missing amr must be rejected")
 	}
-	if _, _, err := srv.verifyRecoveryApproval(context.Background(), pol, rec, "tok-otherop"); err == nil {
+	if _, _, err := srv.verifyRecoveryApproval(context.Background(), pol, &rec, "tok-otherop"); err == nil {
 		t.Fatal("a binding for another recovery must be rejected")
+	}
+	if _, _, err := srv.verifyRecoveryApproval(context.Background(), pol, &rec, "tok-v1"); err == nil {
+		t.Fatal("a binding version 1 approval must be rejected")
 	}
 }

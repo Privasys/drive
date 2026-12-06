@@ -37,14 +37,6 @@ import (
 //     single-use per token (jti or token hash), one approval per
 //     approver.
 
-// recoveryDigestDomain versions the recovery digest derivation.
-const recoveryDigestDomain = "privasys-drive-recovery/v1"
-
-// ceremonyBindingDomain MUST equal the IdP's vaultApprovalDomain — the
-// approval token's vault_op is the base64url SHA-256 of the
-// newline-joined tuple under this domain.
-const ceremonyBindingDomain = "privasys-vault-approval/v1"
-
 // recoveryRequestWindow is how long a pending recovery accepts
 // approvals before it lapses.
 const recoveryRequestWindow = 24 * time.Hour
@@ -57,28 +49,10 @@ const maxRecoveryReasonBytes = 500
 // on a recovery approval.
 const maxRecoveryGranteeBytes = 256
 
-// recoveryDigest is the operation digest approvals bind: it commits to
-// the recovery id, tenant, grantee and reason, so an approval cannot be
-// replayed for a different recovery or a doctored grantee.
-func recoveryDigest(rid, tenantID, granteeSub, reason string) string {
-	input := fmt.Sprintf("%s\n%s\n%s\n%s\n%s", recoveryDigestDomain, rid, tenantID, granteeSub, reason)
-	sum := sha256.Sum256([]byte(input))
-	return hex.EncodeToString(sum[:])
-}
-
 // ceremonyHandle is the app-scoped operation URI the privasys.id
 // ceremony binds (IdP operation "app-recovery").
 func (s *Server) ceremonyHandle(rid string) string {
 	return "app:" + s.Platform.AppIDHex() + ":recover:" + rid
-}
-
-// ceremonyBinding recomputes the IdP's operation binding for this
-// recovery from the approval token's nonce and exp.
-func (s *Server) ceremonyBinding(rid, digestHex, nonce string, exp int64) string {
-	input := fmt.Sprintf("%s\n%s\n%s\n%d\n%s\n%d",
-		ceremonyBindingDomain, s.ceremonyHandle(rid), digestHex, uint64(0), nonce, exp)
-	sum := sha256.Sum256([]byte(input))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // recoveryTargetDomain versions the v2 target (formats §16.1).
@@ -160,8 +134,6 @@ func (s *Server) verifyRecoveryApproval(ctx context.Context, pol *config.Recover
 	if !pol.ApproverAllowed(id.Sub, id.Roles) {
 		return "", "", fmt.Errorf("subject %s is not a permitted approver", id.Sub)
 	}
-	digestHex := recoveryDigest(rec.ID, rec.TenantID, rec.GranteeSub, rec.Reason)
-
 	if pol.Issuer == config.DefaultIssuer && !s.DevMode {
 		// privasys.id: require the operation-bound WebAuthn ceremony.
 		amr, _ := id.Claims["amr"].([]any)
@@ -180,16 +152,13 @@ func (s *Server) verifyRecoveryApproval(ctx context.Context, pol *config.Recover
 		if vaultOp == "" || nonce == "" || expf == 0 {
 			return "", "", errors.New("approval token is missing the operation binding")
 		}
-		// Both forms are accepted until privasys.id issues only v2: the v1
-		// binding, or the v2 approval text for this approver.
-		if vaultOp != s.ceremonyBinding(rec.ID, digestHex, nonce, int64(expf)) {
-			v2, berr := recoveryBindingV2(s.Platform.AppIDHex(), rec, id.Sub, nonce, int64(expf))
-			if berr != nil {
-				return "", "", berr
-			}
-			if vaultOp != v2 {
-				return "", "", errors.New("approval is bound to a different operation")
-			}
+		// The approval text for this approver (formats §16).
+		want, berr := recoveryBindingV2(s.Platform.AppIDHex(), rec, id.Sub, nonce, int64(expf))
+		if berr != nil {
+			return "", "", berr
+		}
+		if vaultOp != want {
+			return "", "", errors.New("approval is bound to a different operation")
 		}
 		// The binding is single-use: one ceremony, one approval.
 		return id.Sub, "op:" + vaultOp, nil
@@ -409,8 +378,7 @@ func (s *Server) recoveryStatus(ctx context.Context, p *Principal, tenantID, rec
 		"grant_id":        rec.GrantID,
 		"expires_at":      rec.ExpiresAt,
 		"ceremony_handle": s.ceremonyHandle(rec.ID),
-		"digest_hex":      recoveryDigest(rec.ID, rec.TenantID, rec.GranteeSub, rec.Reason),
-		// The v2 approval (formats §16): operation app_recovery on
+		// The approval (formats §16): operation app_recovery on
 		// ceremony_handle, this target, policy version 0.
 		"target":         recoveryTarget(rec),
 		"policy_version": 0,
