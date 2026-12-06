@@ -48,7 +48,7 @@ func TestRecoveryGateLifecycle(t *testing.T) {
 	var tenant struct{ ID string }
 	_ = json.Unmarshal(body, &tenant)
 	resp, body := doJSON(t, "POST", url+"/v1/me/tenant/key", devAuth,
-		`{"grant":"g","handle":"h","constellation":{"endpoints":["v:1"],"mrenclave":"00","attestation_server":"as","threshold":1}}`)
+		`{"grant":"g","handle":"apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1","constellation":{"endpoints":["v:1"],"mrenclave":"00","attestation_server":"as","threshold":1}}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("provision: %d %s", resp.StatusCode, body)
 	}

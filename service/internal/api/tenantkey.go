@@ -402,6 +402,11 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 		httpError(w, http.StatusBadRequest, errors.New("grant, handle and constellation.endpoints are required"))
 		return
 	}
+	ownerRef := dataOwnerRef(p.Sub)
+	if !s.ownKeyHandle(req.Handle, ownerRef) {
+		httpError(w, http.StatusBadRequest, errKeyHandleNotOwn)
+		return
+	}
 	bundle := vaultmek.Bundle{
 		Grant:        req.Grant,
 		Handle:       req.Handle,
@@ -426,6 +431,11 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 			Handle: bundle.Handle, Endpoints: bundle.Endpoints,
 			MrenclaveHex: bundle.MrenclaveHex, AttServer: bundle.AttServer,
 			AttToken: bundle.AttToken, Threshold: bundle.Threshold, Audience: bundle.Audience, Issuer: bundle.Issuer,
+		}
+		if oerr := s.existingKeyIsOwn(r.Context(), ref, ownerRef); oerr != nil {
+			log.Printf("tenantkey: the key already at %s was not taken: %v", ref.Handle, oerr)
+			httpError(w, http.StatusConflict, oerr)
+			return
 		}
 	}
 	newMek, err := s.MEKs.Load(r.Context(), ref)
@@ -509,6 +519,11 @@ func (s *Server) handleTenantKeyRevault(w http.ResponseWriter, r *http.Request, 
 		httpError(w, http.StatusBadRequest, errors.New("grant, handle and constellation.endpoints are required"))
 		return
 	}
+	ownerRef := dataOwnerRef(p.Sub)
+	if !s.ownKeyHandle(req.Handle, ownerRef) {
+		httpError(w, http.StatusBadRequest, errKeyHandleNotOwn)
+		return
+	}
 
 	bundle := vaultmek.Bundle{
 		Grant:        req.Grant,
@@ -531,6 +546,11 @@ func (s *Server) handleTenantKeyRevault(w http.ResponseWriter, r *http.Request, 
 			Handle: bundle.Handle, Endpoints: bundle.Endpoints,
 			MrenclaveHex: bundle.MrenclaveHex, AttServer: bundle.AttServer,
 			AttToken: bundle.AttToken, Threshold: bundle.Threshold, Audience: bundle.Audience, Issuer: bundle.Issuer,
+		}
+		if oerr := s.existingKeyIsOwn(r.Context(), ref, ownerRef); oerr != nil {
+			log.Printf("tenantkey: the key already at %s was not taken: %v", ref.Handle, oerr)
+			httpError(w, http.StatusConflict, oerr)
+			return
 		}
 	}
 	newMek, err := s.MEKs.Load(r.Context(), ref)

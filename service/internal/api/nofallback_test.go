@@ -41,7 +41,7 @@ func v2Server(t *testing.T, f *v2MEKs) string {
 	var tenant struct{ ID string }
 	_ = json.Unmarshal(body, &tenant)
 	resp, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth,
-		`{"grant":"g","handle":"apps.privasys.org/x/data/y/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}}`)
+		`{"grant":"g","handle":"apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("adopt: %d %s", resp.StatusCode, body)
 	}
@@ -138,7 +138,7 @@ func TestStaleRecordSurfacesNoFallback(t *testing.T) {
 	ts := newFullServer(t, func(s *Server) { s.MEKs = fake; acceptApprovals(s) })
 	_, _ = doJSON(t, "POST", ts.URL+"/v1/me/tenant", devAuth, "")
 	resp, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth,
-		`{"grant":"g","handle":"apps.privasys.org/x/data/y/mek/v1","constellation":{"endpoints":["v1:1"],"mrenclave":"00","attestation_server":"as","threshold":1}}`)
+		`{"grant":"g","handle":"apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1","constellation":{"endpoints":["v1:1"],"mrenclave":"00","attestation_server":"as","threshold":1}}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("adopt: %d %s", resp.StatusCode, body)
 	}
@@ -170,7 +170,7 @@ func TestApprovalTokensOffByDefault(t *testing.T) {
 	ts := newFullServer(t, func(s *Server) { s.MEKs = fake })
 	_, _ = doJSON(t, "POST", ts.URL+"/v1/me/tenant", devAuth, "")
 	resp, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth,
-		`{"grant":"g","handle":"apps.privasys.org/x/data/y/mek/v1","constellation":{"endpoints":["v1:1"],"mrenclave":"00","attestation_server":"as","threshold":1}}`)
+		`{"grant":"g","handle":"apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1","constellation":{"endpoints":["v1:1"],"mrenclave":"00","attestation_server":"as","threshold":1}}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("adopt: %d %s", resp.StatusCode, body)
 	}

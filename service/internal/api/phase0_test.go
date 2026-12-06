@@ -31,6 +31,8 @@ func newFullServer(t *testing.T, mutate func(*Server)) *httptest.Server {
 	srv.StateDir = t.TempDir()
 	srv.DevMode = true
 	srv.Version = "test"
+	// Key handles in these tests are under user-1's own name at this app.
+	srv.Platform.AppID = "9e107d9d-52bb-4c2e-8f25-7673a955a0d1"
 	if mutate != nil {
 		mutate(srv)
 	}
@@ -294,7 +296,7 @@ func TestTenantKeySwitchRewrapsContent(t *testing.T) {
 
 	// Switch the tenant to the vault MEK; existing content is re-wrapped.
 	resp, body = doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth,
-		`{"grant":"g","handle":"apps.privasys.org/x/data/y/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}}`)
+		`{"grant":"g","handle":"apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}}`)
 	if resp.StatusCode != http.StatusCreated || !strings.Contains(string(body), `"rewrapped_nodes":1`) {
 		t.Fatalf("switch: %d %s", resp.StatusCode, body)
 	}
@@ -340,7 +342,7 @@ func TestMeasurementApprovalOnRearm(t *testing.T) {
 	var tenant struct{ ID string }
 	_ = json.Unmarshal(body, &tenant)
 	resp, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth,
-		`{"grant":"g","handle":"apps.privasys.org/x/data/y/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}}`)
+		`{"grant":"g","handle":"apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("adopt: %d %s", resp.StatusCode, body)
 	}
@@ -413,7 +415,7 @@ func TestTenantKeyRearmRotatesAgedKey(t *testing.T) {
 	_, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant", devAuth, "")
 	var tenant struct{ ID string }
 	_ = json.Unmarshal(body, &tenant)
-	bundle := `"grant":"g","handle":"apps.privasys.org/x/data/y/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}`
+	bundle := `"grant":"g","handle":"apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}`
 	resp, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, "{"+bundle+"}")
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("provision: %d %s", resp.StatusCode, body)
@@ -489,7 +491,7 @@ func TestTenantKeyRevault(t *testing.T) {
 	_ = json.Unmarshal(body, &file)
 
 	// Adopt the vault MEK (content re-wrapped under oldMek).
-	bundle := `"grant":"g","handle":"apps.privasys.org/x/data/y/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}`
+	bundle := `"grant":"g","handle":"apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}`
 	resp, body = doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, "{"+bundle+"}")
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("switch: %d %s", resp.StatusCode, body)
@@ -876,7 +878,7 @@ func TestEscrowedProvisionWrapsAndDiscloses(t *testing.T) {
 
 	// Provisioning a tenant MEK in escrowed mode escrow-wraps it.
 	resp, body = doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth,
-		`{"grant":"g","handle":"h","constellation":{"endpoints":["v:1"],"mrenclave":"00","attestation_server":"as","threshold":1}}`)
+		`{"grant":"g","handle":"apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1","constellation":{"endpoints":["v:1"],"mrenclave":"00","attestation_server":"as","threshold":1}}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("provision: %d %s", resp.StatusCode, body)
 	}
@@ -918,7 +920,7 @@ func TestVaultKeyStaleReturns409(t *testing.T) {
 
 	// Provision a vault MEK (sets the tenant's mek_ref).
 	resp, _ := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth,
-		`{"grant":"g","handle":"h","constellation":{"endpoints":["v:1"],"mrenclave":"00","attestation_server":"as","threshold":1}}`)
+		`{"grant":"g","handle":"apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1","constellation":{"endpoints":["v:1"],"mrenclave":"00","attestation_server":"as","threshold":1}}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("provision: %d", resp.StatusCode)
 	}
@@ -1254,14 +1256,14 @@ func TestTenantKeyFreshStartEmptyTenant(t *testing.T) {
 	_, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant", devAuth, "")
 	var tenant struct{ ID string }
 	_ = json.Unmarshal(body, &tenant)
-	bundle := `{"grant":"g","handle":"apps.privasys.org/x/data/y/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}}`
+	bundle := `{"grant":"g","handle":"apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1","constellation":{"endpoints":["v1:1","v2:2"],"mrenclave":"00","attestation_server":"as","threshold":2}}`
 	resp, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, bundle)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("provision: %d %s", resp.StatusCode, body)
 	}
 
 	// The constellation holding v1 is retired: v1 can never load again.
-	fake.lost = "apps.privasys.org/x/data/y/mek/v1"
+	fake.lost = "apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1"
 	fake.regenErr = errors.New("cannot read the current key")
 
 	// Without a grant bundle there is nothing to start afresh with.
@@ -1285,7 +1287,7 @@ func TestTenantKeyFreshStartEmptyTenant(t *testing.T) {
 	}
 
 	// Now the tenant holds a file: losing v2 must NOT re-key it.
-	fake.lost = "apps.privasys.org/x/data/y/mek/v2"
+	fake.lost = "apps.privasys.org/9e107d9d52bb4c2e8f257673a955a0d1/data/c6c289e49e9c05b2145860387b73bcb1/mek/v2"
 	resp, body = doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, moved)
 	if resp.StatusCode != http.StatusBadGateway || strings.Contains(string(body), "fresh_start") {
 		t.Fatalf("a tenant with content must not start afresh: %d %s", resp.StatusCode, body)
