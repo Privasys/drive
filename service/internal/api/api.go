@@ -49,10 +49,14 @@ type Server struct {
 	Backend  objectstore.Backend
 	Grants   *grants.Repo
 	Verifier oidc.Verifier
+	// KeyOwnerIssuer is the identity provider a person's key owner must be
+	// at, the issuer Drive verifies sign-ins against (keyowner.go). Empty:
+	// config.DefaultIssuer.
+	KeyOwnerIssuer string
 	// FormAnswers verifies the IdP's answer to a wallet form Drive sent
 	// (formanswer.go). Nil refuses every answer.
 	FormAnswers oidc.Verifier
-	MEK      []byte // single tenant MEK for `--dev`. Production: fetched per tenant from vault.
+	MEK         []byte // single tenant MEK for `--dev`. Production: fetched per tenant from vault.
 
 	// Revoked rejects tokens whose IdP session was revoked (long-lived
 	// API keys). Nil disables the check.

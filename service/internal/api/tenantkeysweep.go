@@ -288,8 +288,16 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 			MrenclaveHex: bundle.MrenclaveHex, AttServer: bundle.AttServer,
 			AttToken: bundle.AttToken, Threshold: bundle.Threshold, Audience: bundle.Audience, Issuer: bundle.Issuer,
 		}
-		// Taken only when the vaults name the tenant's own person as its owner.
-		if oerr := s.existingKeyIsOwn(ctx, newRef, ownerRefFromHandle(oldRef.Handle)); oerr != nil {
+		// Taken only when the vaults name the tenant's own person as its
+		// owner: the tenant's sole owner, whose name its key is under.
+		owner, oerr := s.Store.SoleOwnerOf(ctx, item.TenantID)
+		if oerr == nil && dataOwnerRef(owner) != ownerRefFromHandle(oldRef.Handle) {
+			oerr = errKeyNotOwn
+		}
+		if oerr == nil {
+			oerr = s.existingKeyIsOwn(ctx, newRef, owner)
+		}
+		if oerr != nil {
 			out.Error = "provision new MEK: " + oerr.Error()
 			return out
 		}

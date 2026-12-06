@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Privasys/drive/service/internal/config"
 	"github.com/Privasys/drive/service/internal/vaultmek"
 )
 
@@ -17,7 +18,13 @@ import (
 // apps.privasys.org/<app id>/data/<owner ref>/mek/v<N>, where the owner ref
 // is the one the control plane derives from their subject when it issues the
 // key grant. Drive keeps every tenant key there, and takes an existing key
-// at such a handle only when the vaults name that same person as its owner.
+// at such a handle only when the vaults name that same person, at the
+// identity provider Drive trusts, as its owner.
+//
+// The subject compared is the one Drive verifies at sign-in. That is the
+// person's account subject while Drive signs in with the shared platform
+// client; if Drive moves to subjects of its own, the account subject must be
+// used here instead, or every set-up is refused.
 
 // dataOwnerRef is the owner segment of a person's key handles (the control
 // plane's derivation).
@@ -30,6 +37,14 @@ var (
 	errKeyHandleNotOwn = errors.New("handle_not_own: the key handle is not under your own name at this app")
 	errKeyNotOwn       = errors.New("key_not_own: a key already exists at that handle and it is not yours; nothing was changed")
 )
+
+// keyOwnerIssuer is the identity provider a person's key owner must be at.
+func (s *Server) keyOwnerIssuer() string {
+	if s.KeyOwnerIssuer != "" {
+		return s.KeyOwnerIssuer
+	}
+	return config.DefaultIssuer
+}
 
 // ownKeyHandle reports whether handle is a key handle of ownerRef at this app:
 // exactly apps.privasys.org/<this app>/data/<ownerRef>/mek/v<N>, N >= 1.
@@ -47,10 +62,55 @@ func (s *Server) ownKeyHandle(handle, ownerRef string) bool {
 	return err == nil && n >= 1 && strconv.Itoa(n) == gen
 }
 
+// storedKeyOwner is the part of a key's stored policy that names its owner.
+type storedKeyOwner struct {
+	Principals struct {
+		Owner map[string]json.RawMessage `json:"owner"`
+	} `json:"principals"`
+	Providers []struct {
+		Iss string `json:"iss"`
+	} `json:"providers"`
+}
+
+// ownerIs reports whether the stored policy raw names exactly sub, at the
+// identity provider iss, as the key's owner: an OIDC owner and nothing else,
+// either in the legacy form (issuer iss, no provider) or at a provider whose
+// iss is iss.
+func ownerIs(raw json.RawMessage, sub, iss string) bool {
+	if sub == "" || iss == "" {
+		return false
+	}
+	var pol storedKeyOwner
+	if json.Unmarshal(raw, &pol) != nil {
+		return false
+	}
+	o := pol.Principals.Owner
+	if len(o) != 1 || o["Oidc"] == nil {
+		return false
+	}
+	var oidc struct {
+		Issuer   string  `json:"issuer"`
+		Sub      string  `json:"sub"`
+		Provider *uint32 `json:"provider"`
+	}
+	if json.Unmarshal(o["Oidc"], &oidc) != nil || oidc.Sub != sub {
+		return false
+	}
+	if oidc.Provider == nil {
+		return oidc.Issuer == iss
+	}
+	i := int(*oidc.Provider)
+	if i >= len(pol.Providers) || pol.Providers[i].Iss != iss {
+		return false
+	}
+	return oidc.Issuer == "" || oidc.Issuer == iss
+}
+
 // existingKeyIsOwn checks, before Drive takes a key that was already at a
-// handle, that the vaults name ownerRef's person as its owner. It reads the
-// stored policy as the enclave; anything it cannot read or match is refused.
-func (s *Server) existingKeyIsOwn(ctx context.Context, ref vaultmek.Ref, ownerRef string) error {
+// handle, that the vaults name sub, at the identity provider Drive trusts,
+// as its owner. It reads the stored policy as the enclave; anything it
+// cannot read or match is refused.
+func (s *Server) existingKeyIsOwn(ctx context.Context, ref vaultmek.Ref, sub string) error {
 	pr, ok := s.MEKs.(policyRecorder)
 	if !ok {
 		return errKeyNotOwn
@@ -59,20 +119,7 @@ func (s *Server) existingKeyIsOwn(ctx context.Context, ref vaultmek.Ref, ownerRe
 	if err != nil {
 		return fmt.Errorf("%w (its owner could not be read: %v)", errKeyNotOwn, err)
 	}
-	var pol struct {
-		Principals struct {
-			Owner struct {
-				Oidc *struct {
-					Sub string `json:"sub"`
-				} `json:"Oidc"`
-			} `json:"owner"`
-		} `json:"principals"`
-	}
-	if json.Unmarshal(raw, &pol) != nil {
-		return errKeyNotOwn
-	}
-	o := pol.Principals.Owner.Oidc
-	if o == nil || o.Sub == "" || dataOwnerRef(o.Sub) != ownerRef {
+	if !ownerIs(raw, sub, s.keyOwnerIssuer()) {
 		return errKeyNotOwn
 	}
 	return nil

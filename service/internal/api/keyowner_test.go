@@ -22,11 +22,12 @@ const (
 // holds a key, and reads that key's owner back as the vaults would.
 type plantedMEKs struct {
 	*perHandleMEKs
-	owner map[string]string // handle -> the owner's subject
+	owner  map[string]string // handle -> the owner's subject
+	policy map[string]string // handle -> a stored policy replacing the default
 }
 
 func newPlantedMEKs() *plantedMEKs {
-	return &plantedMEKs{perHandleMEKs: newPerHandleMEKs(), owner: map[string]string{}}
+	return &plantedMEKs{perHandleMEKs: newPerHandleMEKs(), owner: map[string]string{}, policy: map[string]string{}}
 }
 
 func (f *plantedMEKs) plant(handle, ownerSub string) {
@@ -42,6 +43,9 @@ func (f *plantedMEKs) Provision(ctx context.Context, b vaultmek.Bundle) (vaultme
 }
 
 func (f *plantedMEKs) ReadStoredPolicy(_ context.Context, ref vaultmek.Ref) (json.RawMessage, uint32, error) {
+	if p, ok := f.policy[ref.Handle]; ok {
+		return json.RawMessage(p), 1, nil
+	}
 	sub, ok := f.owner[ref.Handle]
 	if !ok {
 		return nil, 0, errors.New("no such key")
@@ -59,7 +63,7 @@ func TestTenantKeyRefusesAHandleOutsideTheCallersName(t *testing.T) {
 	_, _ = doJSON(t, "POST", ts.URL+"/v1/me/tenant", devAuth, "")
 
 	for _, h := range []string{
-		"apps.privasys.org/" + testAppHex + "/data/" + dataOwnerRef("user-2") + "/mek/v1", // someone else's
+		"apps.privasys.org/" + testAppHex + "/data/" + dataOwnerRef("user-2") + "/mek/v1",                 // someone else's
 		"apps.privasys.org/0123456789abcdef0123456789abcdef/data/c6c289e49e9c05b2145860387b73bcb1/mek/v1", // another app
 		user1Handle + "/x",
 		strings.TrimSuffix(user1Handle, "v1") + "v0",
@@ -148,5 +152,50 @@ func TestResweepDoesNotTakeAnotherPersonsKeyAtTheNextHandle(t *testing.T) {
 	}
 	if ref, _ := srv.Store.TenantMekRef(context.Background(), tenantID); !strings.Contains(ref, `"`+user1Handle+`"`) {
 		t.Fatalf("tenant ref moved: %s", ref)
+	}
+}
+
+func TestOwnerIsOnlyTheCallerAtTheTrustedProvider(t *testing.T) {
+	const iss = "https://privasys.id"
+	for _, c := range []struct {
+		name, policy string
+		want         bool
+	}{
+		{"legacy owner at privasys.id", `{"principals":{"owner":{"Oidc":{"issuer":"https://privasys.id","sub":"user-1"}}}}`, true},
+		{"owner at the privasys.id provider", `{"principals":{"owner":{"Oidc":{"sub":"user-1","provider":1}}},"providers":[{"iss":"https://other.example"},{"iss":"https://privasys.id"}]}`, true},
+		{"same sub at another provider", `{"principals":{"owner":{"Oidc":{"sub":"user-1","provider":1}}},"providers":[{"iss":"https://privasys.id"},{"iss":"https://evil.example"}]}`, false},
+		{"same sub, provider out of range", `{"principals":{"owner":{"Oidc":{"sub":"user-1","provider":3}}},"providers":[{"iss":"https://privasys.id"}]}`, false},
+		{"same sub, provider and no providers", `{"principals":{"owner":{"Oidc":{"sub":"user-1","provider":0}}}}`, false},
+		{"provider at privasys.id, issuer elsewhere", `{"principals":{"owner":{"Oidc":{"issuer":"https://evil.example","sub":"user-1","provider":0}}},"providers":[{"iss":"https://privasys.id"}]}`, false},
+		{"same sub, legacy issuer elsewhere", `{"principals":{"owner":{"Oidc":{"issuer":"https://evil.example","sub":"user-1"}}}}`, false},
+		{"same sub, issuer with a trailing slash", `{"principals":{"owner":{"Oidc":{"issuer":"https://privasys.id/","sub":"user-1"}}}}`, false},
+		{"another sub", `{"principals":{"owner":{"Oidc":{"issuer":"https://privasys.id","sub":"user-2"}}}}`, false},
+		{"a holder owner", `{"principals":{"owner":{"Holder":{"id":"x"}}}}`, false},
+		{"two owner forms", `{"principals":{"owner":{"Oidc":{"issuer":"https://privasys.id","sub":"user-1"},"Tee":{"name":"x"}}}}`, false},
+		{"no owner", `{"principals":{}}`, false},
+		{"not json", `x`, false},
+	} {
+		if got := ownerIs(json.RawMessage(c.policy), "user-1", iss); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestTenantKeyDoesNotTakeAKeyOwnedByTheSameSubjectElsewhere(t *testing.T) {
+	fake := newPlantedMEKs()
+	var srv *Server
+	ts := newFullServer(t, func(s *Server) { s.MEKs = fake; srv = s })
+	_, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant", devAuth, "")
+	var tenant struct{ ID string }
+	_ = json.Unmarshal(body, &tenant)
+
+	fake.plant(user1Handle, "user-1")
+	fake.policy[user1Handle] = `{"version":1,"principals":{"owner":{"Oidc":{"sub":"user-1","provider":1}}},"providers":[{"iss":"https://privasys.id"},{"iss":"https://evil.example"}]}`
+	resp, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, provisionBody(user1Handle))
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "key_not_own") {
+		t.Fatalf("key owned by user-1 at another provider: %d %s, want 409 key_not_own", resp.StatusCode, body)
+	}
+	if ref, _ := srv.Store.TenantMekRef(context.Background(), tenant.ID); ref != "" {
+		t.Fatalf("the tenant moved onto it: %s", ref)
 	}
 }

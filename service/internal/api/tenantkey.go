@@ -432,7 +432,7 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 			MrenclaveHex: bundle.MrenclaveHex, AttServer: bundle.AttServer,
 			AttToken: bundle.AttToken, Threshold: bundle.Threshold, Audience: bundle.Audience, Issuer: bundle.Issuer,
 		}
-		if oerr := s.existingKeyIsOwn(r.Context(), ref, ownerRef); oerr != nil {
+		if oerr := s.existingKeyIsOwn(r.Context(), ref, p.Sub); oerr != nil {
 			log.Printf("tenantkey: the key already at %s was not taken: %v", ref.Handle, oerr)
 			httpError(w, http.StatusConflict, oerr)
 			return
@@ -547,7 +547,7 @@ func (s *Server) handleTenantKeyRevault(w http.ResponseWriter, r *http.Request, 
 			MrenclaveHex: bundle.MrenclaveHex, AttServer: bundle.AttServer,
 			AttToken: bundle.AttToken, Threshold: bundle.Threshold, Audience: bundle.Audience, Issuer: bundle.Issuer,
 		}
-		if oerr := s.existingKeyIsOwn(r.Context(), ref, ownerRef); oerr != nil {
+		if oerr := s.existingKeyIsOwn(r.Context(), ref, p.Sub); oerr != nil {
 			log.Printf("tenantkey: the key already at %s was not taken: %v", ref.Handle, oerr)
 			httpError(w, http.StatusConflict, oerr)
 			return

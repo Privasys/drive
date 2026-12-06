@@ -127,6 +127,33 @@ func (s *Store) CountOwners(ctx context.Context, tenantID string) (int, error) {
 	return n, err
 }
 
+// SoleOwnerOf returns the subject of the tenant's one owner, or an error
+// when it has none or several.
+func (s *Store) SoleOwnerOf(ctx context.Context, tenantID string) (string, error) {
+	rows, err := s.DB.QueryContext(ctx, s.q(
+		`SELECT user_sub FROM members WHERE tenant_id = ? AND role = ? LIMIT 2`),
+		tenantID, string(RoleOwner))
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var subs []string
+	for rows.Next() {
+		var sub string
+		if err := rows.Scan(&sub); err != nil {
+			return "", err
+		}
+		subs = append(subs, sub)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if len(subs) != 1 {
+		return "", fmt.Errorf("store: tenant %s has %d owners, not one", tenantID, len(subs))
+	}
+	return subs[0], nil
+}
+
 // TenantKeySwitch carries the re-keying callbacks for SwitchTenantKeys. Both
 // are required: every artifact keyed off the tenant MEK must move in the one
 // transaction, or the tenant is left half-readable.

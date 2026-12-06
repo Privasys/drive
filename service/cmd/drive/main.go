@@ -182,14 +182,15 @@ func serve(args []string) error {
 	}
 
 	srv := &api.Server{
-		Store:    st,
-		Backend:  bk,
-		Grants:   gr,
-		Verifier: verifier,
-		MEK:      mek,
-		MEKs:     meks,
-		Revoked:  revoked,
-		AttrRef:  attrRef,
+		Store:          st,
+		Backend:        bk,
+		Grants:         gr,
+		Verifier:       verifier,
+		KeyOwnerIssuer: issuer,
+		MEK:            mek,
+		MEKs:           meks,
+		Revoked:        revoked,
+		AttrRef:        attrRef,
 		// Paid attributes are proven by the identity verifier's signed
 		// disclosures; only these issuers are believed.
 		Proofs:   &disclosure.Verifier{Issuers: strings.Split(env("DRIVE_ATTRIBUTE_ISSUERS", disclosure.DefaultIssuer), ",")},
