@@ -20,13 +20,17 @@ type v2MEKs struct {
 	plan    *vaultmek.TeesApprovalV2
 	prepErr error
 	v2sent  []string
+	// The members each step was given.
+	prepEPs, sentEPs [][]string
 }
 
-func (f *v2MEKs) PrepareTeesApprovalV2(context.Context, vaultmek.Ref, string) (*vaultmek.TeesApprovalV2, error) {
+func (f *v2MEKs) PrepareTeesApprovalV2(_ context.Context, ref vaultmek.Ref, _ string) (*vaultmek.TeesApprovalV2, error) {
+	f.prepEPs = append(f.prepEPs, ref.Endpoints)
 	return f.plan, f.prepErr
 }
 
-func (f *v2MEKs) RefreshTeesV2(_ context.Context, _ vaultmek.Ref, _ *vaultmek.TeesApprovalV2, approval string) error {
+func (f *v2MEKs) RefreshTeesV2(_ context.Context, ref vaultmek.Ref, _ *vaultmek.TeesApprovalV2, approval string) error {
+	f.sentEPs = append(f.sentEPs, ref.Endpoints)
 	f.v2sent = append(f.v2sent, approval)
 	if f.clearOnRefresh {
 		f.loadErr = nil

@@ -238,6 +238,11 @@ type tenantKeyRequest struct {
 	// owner_approval_required). It is the only authority Drive presents to
 	// the vaults for a measurement change.
 	ApprovalToken string `json:"approval_token,omitempty"`
+	// LostEndpoints names the key's members the platform marks as lost (its
+	// vault directory's lost_at), exactly as the key holds them. A measurement
+	// approval leaves them out, within vaultmek.WithoutLost's limits; the
+	// same list must come with the approval token.
+	LostEndpoints []string `json:"lost_endpoints,omitempty"`
 }
 
 // handleTenantKey provisions (or re-arms) the caller's personal-tenant
@@ -308,6 +313,11 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 			if req.AttestationToken != "" {
 				ref.AttToken = req.AttestationToken
 			}
+			ref, lost, lerr := vaultmek.WithoutLost(ref, req.LostEndpoints)
+			if lerr != nil {
+				httpError(w, http.StatusBadRequest, lerr)
+				return
+			}
 			audience := ref.Audience
 			if audience == "" {
 				audience = req.Constellation.OIDCAudience
@@ -359,6 +369,9 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 				writeJSON(w, http.StatusConflict, map[string]any{
 					"error":    "owner_approval_required: approve the Privasys Drive key update in your Privasys Wallet, then re-arm with the approval token",
 					"approval": approvalRequest(ref.Handle, audience, plan),
+					// The members the approval covers, and any left out as lost.
+					"covered_members": ref.Endpoints,
+					"lost_members":    lost,
 				})
 				return
 			}
