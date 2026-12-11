@@ -22,6 +22,8 @@ import (
 	"time"
 
 	ratls "enclave-os-mini/clients/go/ratls"
+
+	"github.com/Privasys/drive/service/internal/attserv"
 )
 
 // egressIdentity returns this container's manager-minted RA-TLS v2 client
@@ -128,7 +130,7 @@ func NewHTTPClient(set ratls.DependencySet, creds CredentialSource, allowDebugIm
 		// quote); the Privasys intermediate signs the leaf.
 		info, err := cli.VerifyCertificate(&ratls.VerificationPolicy{
 			TEE:               ratls.TeeTypeTDX,
-			QuoteVerification: &ratls.QuoteVerificationConfig{Endpoint: server, Token: token},
+			QuoteVerification: attserv.Verification(server, token),
 			AllowDebugImages:  allowDebugImages,
 		})
 		if err != nil {
@@ -203,7 +205,7 @@ func NewIdentityHTTPClient(appIDHex, imageDigestHex string, creds CredentialSour
 		}
 		info, err := cli.VerifyCertificate(&ratls.VerificationPolicy{
 			TEE:               ratls.TeeTypeTDX,
-			QuoteVerification: &ratls.QuoteVerificationConfig{Endpoint: server, Token: token},
+			QuoteVerification: attserv.Verification(server, token),
 			AllowDebugImages:  allowDebugImages,
 		})
 		if err != nil {

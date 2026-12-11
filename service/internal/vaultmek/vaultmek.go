@@ -22,6 +22,8 @@ import (
 
 	ratls "enclave-os-mini/clients/go/ratls"
 	vsdk "github.com/Privasys/enclave-vaults-client/go/vault"
+
+	"github.com/Privasys/drive/service/internal/attserv"
 )
 
 // Bundle is the grant package the data owner hands over: the grant, the
@@ -204,7 +206,7 @@ func (c *Client) policy(mrenclaveHex, attServer, attToken string) (*ratls.Verifi
 	return &ratls.VerificationPolicy{
 		TEE:               ratls.TeeTypeSGX,
 		MRENCLAVE:         mre,
-		QuoteVerification: &ratls.QuoteVerificationConfig{Endpoint: attServer, Token: attToken},
+		QuoteVerification: attserv.Verification(attServer, attToken),
 	}, nil
 }
 

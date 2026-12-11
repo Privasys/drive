@@ -11,7 +11,7 @@
 # The UI (../web, with ../drive-client) comes in as two named build
 # contexts, and the private registry token as a build secret:
 #   docker buildx build service \n#     --build-context drive-web=web --build-context drive-client=drive-client \n#     --secret id=node_auth_token,env=NODE_AUTH_TOKEN
-ARG RA_TLS_CLIENTS_REF=c6c63216dc5a0915569826e3ba2c1efdf44de6b0
+ARG RA_TLS_CLIENTS_REF=5b5b20c2132397922cbb2d952c8f90622693f2aa
 ARG ENCLAVE_VAULTS_CLIENT_REF=d3aab925133c9a5d99391b03e92601943a4dff71
 
 # The Drive UI: a static Next.js export, built here so the page a user runs
