@@ -8,7 +8,7 @@
 // drive.privasys.org and chat.privasys.org so the request conventions,
 // timeouts and error shape never drift.
 
-import type { AppChannel, AppResponse } from '@privasys/auth';
+import { RequestTimeoutError, type AppChannel, type AppResponse } from '@privasys/auth';
 
 const decoder = new TextDecoder();
 
@@ -58,19 +58,19 @@ export function ok(res: AppResponse): boolean {
     return typeof res.status === 'number' && res.status >= 200 && res.status < 300;
 }
 
-// A sealed request to an unreachable enclave can otherwise hang forever
-// (the iframe RPC has no deadline of its own), leaving the UI silently
-// stuck. Cap every call so the failure surfaces and can be retried.
+// How long a call waits for Drive before failing, so an unreachable enclave
+// surfaces as an error that can be retried. The SDK enforces it (init.timeout).
 export const REQUEST_TIMEOUT_MS = 30_000;
 export const TRANSFER_TIMEOUT_MS = 180_000; // uploads/downloads of larger files
 
 /**
- * A request over the channel with a hard deadline. `init` carries request
+ * A request over the channel with a deadline of `ms`. `init` carries request
  * headers where the API needs them: the conditional-write fence is an
  * If-Match header, so a caller that must not clobber a concurrent writer
- * has to be able to set one.
+ * has to be able to set one. Past the deadline the request may still have
+ * run on Drive: a write is not repeated without checking.
  */
-export function timed(
+export async function timed(
     session: AppChannel,
     method: string,
     path: string,
@@ -78,28 +78,14 @@ export function timed(
     ms: number = REQUEST_TIMEOUT_MS,
     init?: RequestInit
 ): Promise<AppResponse> {
-    return new Promise<AppResponse>((resolve, reject) => {
-        const t = setTimeout(
-            () =>
-                reject(
-                    new DriveError(
-                        0,
-                        'The Drive enclave is not responding. It may be restarting or unreachable.'
-                    )
-                ),
-            ms
-        );
-        session.request(method, path, body, init).then(
-            (r) => {
-                clearTimeout(t);
-                resolve(r);
-            },
-            (e: unknown) => {
-                clearTimeout(t);
-                reject(e instanceof Error ? e : new Error(String(e)));
-            }
-        );
-    });
+    try {
+        return await session.request(method, path, body, { ...init, timeout: ms });
+    } catch (e) {
+        if (e instanceof RequestTimeoutError) {
+            throw new DriveError(0, 'The Drive enclave is not responding. It may be restarting or unreachable.');
+        }
+        throw e instanceof Error ? e : new Error(String(e));
+    }
 }
 
 /** JSON request over the channel; throws DriveError on non-2xx. */

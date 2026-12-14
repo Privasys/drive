@@ -7,7 +7,7 @@
 // (X-Privasys-Sub) toward the app, so no bearer travels in the clear. Any
 // other session reaches Drive directly, with a token for Drive's audience.
 
-import type { AppChannel } from '@privasys/auth';
+import { RequestTimeoutError, type AppChannel, type AppRequestInit } from '@privasys/auth';
 import {
     DriveError,
     driveHostFromEnv,
@@ -654,7 +654,8 @@ export async function previewLinkPublic(linkID: string, previewKey: string): Pro
  * is beneath it, and nothing else.
  */
 export function linkReader(linkID: string, secret: string): AppChannel {
-    const send = async (method: string, path: string, body?: unknown, init?: RequestInit): Promise<Response> => {
+    // The SDK channel takes a deadline in init.timeout (ms); this reader keeps it the same way.
+    const send = async (method: string, path: string, body?: unknown, init?: AppRequestInit): Promise<Response> => {
         const headers = new Headers(init?.headers);
         headers.set('Authorization', `DriveLink ${linkID}.${secret}`);
         let payload: BodyInit | undefined;
@@ -665,7 +666,14 @@ export function linkReader(linkID: string, secret: string): AppChannel {
             headers.set('Content-Type', 'application/json');
         }
         if (!path.startsWith('/') || path.startsWith('//')) throw new Error('link reader: path must stay on this origin');
-        return fetch(path, { ...init, method, headers, body: payload, credentials: 'omit', redirect: 'error' });
+        const { timeout, ...rest } = init ?? {};
+        const ms = timeout ?? REQUEST_TIMEOUT_MS;
+        try {
+            return await fetch(path, { ...rest, method, headers, body: payload, credentials: 'omit', redirect: 'error', ...(ms > 0 ? { signal: AbortSignal.timeout(ms) } : {}) });
+        } catch (e) {
+            if (e instanceof DOMException && e.name === 'TimeoutError') throw new RequestTimeoutError(ms, path);
+            throw e;
+        }
     };
     const record = (h: Headers): Record<string, string> => Object.fromEntries(h.entries());
     return {

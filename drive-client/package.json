@@ -19,7 +19,7 @@
         "README.md"
     ],
     "peerDependencies": {
-        "@privasys/auth": ">=1.0.0",
+        "@privasys/auth": ">=1.5.1",
         "react": ">=19",
         "react-dom": ">=19"
     },
