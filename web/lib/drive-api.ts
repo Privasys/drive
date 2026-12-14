@@ -671,7 +671,14 @@ export function linkReader(linkID: string, secret: string): AppChannel {
     return {
         transport: 'direct',
         state: 'ok',
+        ended: null,
         onState: () => () => {},
+        fetch: async () => {
+            throw new Error('link reader: use request()');
+        },
+        webSocket: () => {
+            throw new Error('Sign in to get live updates.');
+        },
         async request(method, path, body, init) {
             const r = await send(method, path, body, init);
             return { status: r.status, headers: record(r.headers), body: new Uint8Array(await r.arrayBuffer()), transport: 'direct' };

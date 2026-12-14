@@ -27,7 +27,7 @@ interface AuthContextValue {
     cancel: () => void;
     /** The channel to the enclave app at `host`: sealed for a wallet session,
      *  direct with a token for `audience` otherwise. */
-    app: (host: string, opts?: { audience?: string; onApproval?: (reason: string | null) => void }) => Promise<AppChannel>;
+    app: (host: string, opts?: { audience?: string; silent?: boolean; onApproval?: (reason: string | null) => void }) => Promise<AppChannel>;
     /** The session's token, or one minted for `audience`. */
     token: (audience?: string) => Promise<string>;
     signOut: () => Promise<void>;
@@ -84,7 +84,7 @@ export function PrivasysAuthProvider({ children, config }: { children: ReactNode
     );
     const cancel = useCallback(() => frameRef.current?.cancel(), []);
     const app = useCallback(
-        (host: string, opts?: { audience?: string; onApproval?: (reason: string | null) => void }) => frame().app(host, opts),
+        (host: string, opts?: { audience?: string; silent?: boolean; onApproval?: (reason: string | null) => void }) => frame().app(host, opts),
         [frame]
     );
     const token = useCallback((audience?: string) => frame().token(audience), [frame]);

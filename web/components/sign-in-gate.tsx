@@ -38,7 +38,7 @@ function Opening({ message }: { message: string | null }) {
 // and reactions to three outcomes: ready (drive bootstraps), cancelled
 // (a quiet closed panel with a way back in), error (banner with retry).
 export function SignInGate() {
-    const { status, error, approval, connectInto, signOut, signedOut, signInAgain } = useDrive();
+    const { status, error, approval, needsApproval, reconnect, connectInto, signOut, signedOut, signInAgain } = useDrive();
     const ceremonyRef = useRef<HTMLDivElement>(null);
     const started = useRef(false);
     const [closed, setClosed] = useState(false);
@@ -103,7 +103,15 @@ export function SignInGate() {
             {status === 'error' && (
                 <div className="mx-auto mt-6 flex max-w-md items-center gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-500">
                     <span className="flex-1">{error ?? 'Could not connect to Drive.'}</span>
-                    {error === DIRECT_SIGN_IN_REFUSED ? (
+                    {needsApproval ? (
+                        // From this click only: it asks the person's wallet.
+                        <button
+                            onClick={() => void reconnect()}
+                            className="shrink-0 rounded-full border border-red-500/40 px-3 py-1 text-xs font-medium hover:bg-red-500/10"
+                        >
+                            Continue
+                        </button>
+                    ) : error === DIRECT_SIGN_IN_REFUSED ? (
                         // Signing out drops the refused session; the gate
                         // then runs a fresh sign-in.
                         <button

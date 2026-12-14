@@ -5,7 +5,8 @@
 //
 // A wallet sign-in approves the Drive enclave in the same tap, so its
 // channel is sealed and opens silently, across reloads too; a later change
-// of the enclave asks the wallet for one more tap. Any other sign-in reaches
+// of the enclave needs one more tap, asked for only once the person clicks
+// Continue (the page never puts a request on their phone by itself). Any other sign-in reaches
 // Drive directly with a token for Drive's audience, as a guest who opens
 // what was shared with them and owns no drive.
 
@@ -18,8 +19,9 @@ import {
     useState,
     type ReactNode
 } from 'react';
-import type { AppChannel } from '@privasys/auth';
+import { ApprovalRequiredError, type AppChannel } from '@privasys/auth';
 import { useAuth } from './privasys-auth';
+import { withRequest } from './channel';
 import { ApprovalError, approveKey, checkKey, keyAware, type KeyState, type PendingApproval } from './drive-key';
 import { isLinkPage } from './link-page';
 import { IDP_ORIGIN, PLATFORM_AUDIENCE_DEFAULT } from './runtime-config';
@@ -75,28 +77,25 @@ export function approvalMessage(reason: string | null): string {
     return 'Approve Privasys Drive in your Privasys Wallet to continue.';
 }
 
+/** The approval the wallet will be asked for once the person continues. */
+export function approvalPrompt(reason: string | null): string {
+    if (reason === 'workload-changed') return 'Privasys Drive was updated since you last approved it. Continue to approve it in your Privasys Wallet.';
+    if (reason === 'enc-changed') return 'The platform Privasys Drive runs on was updated. Continue to approve it in your Privasys Wallet.';
+    if (reason === 'voucher-expired') return 'Your approval of Privasys Drive has expired. Continue to approve it again in your Privasys Wallet.';
+    return 'Continue to approve Privasys Drive in your Privasys Wallet.';
+}
+
 // refusalAware names the runtime's refusal of a direct sign-in: it refused the
 // sign-in itself, not Drive a request, and retrying sends the same token, so
 // only a new sign-in helps.
 function refusalAware(ch: AppChannel): AppChannel {
-    return {
-        get transport() {
-            return ch.transport;
-        },
-        get state() {
-            return ch.state;
-        },
-        onState: (cb) => ch.onState(cb),
-        async request(method, path, body, init) {
-            const r = await ch.request(method, path, body, init);
-            if (r.status === 401 && new TextDecoder().decode(r.body).includes('not valid for this app')) {
-                throw new Error(DIRECT_SIGN_IN_REFUSED);
-            }
-            return r;
-        },
-        stream: (method, path, body, init) => ch.stream(method, path, body, init),
-        openWebSocket: (path) => ch.openWebSocket(path)
-    };
+    return withRequest(ch, async (method, path, body, init) => {
+        const r = await ch.request(method, path, body, init);
+        if (r.status === 401 && new TextDecoder().decode(r.body).includes('not valid for this app')) {
+            throw new Error(DIRECT_SIGN_IN_REFUSED);
+        }
+        return r;
+    });
 }
 
 /** The person's Drive key, and their approval of an updated Drive for it. */
@@ -123,6 +122,9 @@ interface DriveContextValue {
     /** Set while the wallet is asked to approve Drive, or while the enclave
      *  makes this page wait: the message to show. */
     approval: string | null;
+    /** Drive needs the wallet's approval before it opens, and waits for the
+     *  person to continue (`reconnect`): the page never asks by itself. */
+    needsApproval: boolean;
     me: Me | null;
     profile: UserProfile | null;
     name: string; // best display name for the signed-in user
@@ -177,6 +179,7 @@ const DriveContext = createContext<DriveContextValue>({
     error: null,
     session: null,
     approval: null,
+    needsApproval: false,
     me: null,
     profile: null,
     name: '',
@@ -214,6 +217,11 @@ export function DriveProvider({ children }: { children: ReactNode }) {
     const [attempt, setAttempt] = useState(0);
     const connecting = useRef(false);
     const busyTries = useRef(0);
+    // The next opening may ask the wallet: the person just clicked, or just
+    // signed in. Every other opening is silent, so nothing reaches their phone
+    // while nobody is watching.
+    const asked = useRef(false);
+    const [needsApproval, setNeedsApproval] = useState(false);
     const [signedOut, setSignedOut] = useState(false);
     // Whether this page has held a session that nobody here has replaced yet.
     const held = useRef(false);
@@ -337,6 +345,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
             setStatus('signed-out');
             setSession(null);
             setApproval(null);
+            setNeedsApproval(false);
             setMe(null);
             setTenant(null);
             ownDrive.current = undefined;
@@ -352,9 +361,22 @@ export function DriveProvider({ children }: { children: ReactNode }) {
         let again: ReturnType<typeof setTimeout> | undefined;
         setStatus('connecting');
         setError(null);
+        setNeedsApproval(false);
+        const silent = !asked.current;
+        asked.current = false;
+        // The channel stopped, or never opened, because Drive needs the
+        // wallet's approval: say so, and wait for the person to continue.
+        const waitForApproval = (reason: string | null) => {
+            setApproval(null);
+            setSession(null);
+            setNeedsApproval(true);
+            setError(approvalPrompt(reason));
+            setStatus('error');
+        };
         void auth
             .app(host, {
                 audience: DRIVE_AUDIENCE,
+                silent,
                 onApproval: (reason) => {
                     if (!cancelled) setApproval(approvalMessage(reason));
                 }
@@ -363,17 +385,28 @@ export function DriveProvider({ children }: { children: ReactNode }) {
                 if (cancelled) return;
                 busyTries.current = 0;
                 setApproval(null);
-                // A channel that cannot continue (the session ended, or the
-                // enclave needs a new approval) is opened again.
-                offState = ch.onState((st) => {
-                    if (st === 'signed-out') setAttempt((n) => n + 1);
+                offState = ch.onState((st, ended) => {
+                    if (st !== 'signed-out' || cancelled) return;
+                    // The person signed out: the session's change closes
+                    // the drive. Drive changed, or the approval expired: the
+                    // wallet must be asked, from a click. Anything else (a
+                    // sign-in as someone else) opens again, silently.
+                    if (ended?.needs === 'sign-in' && ended.reason === 'signed-out') return;
+                    if (ended?.needs === 'approval') waitForApproval(ended.reason);
+                    else setAttempt((n) => n + 1);
                 });
                 await bootstrap(ch.transport === 'direct' ? refusalAware(ch) : ch);
             })
             .catch((e: unknown) => {
                 if (cancelled) return;
+                if (e instanceof ApprovalRequiredError) {
+                    busyTries.current = 0;
+                    waitForApproval(e.reason);
+                    return;
+                }
                 if (e instanceof Error && e.message === 'rate-limited' && busyTries.current < BUSY_TRIES) {
                     busyTries.current += 1;
+                    asked.current = !silent; // the retry may ask if this one could
                     setApproval(BUSY);
                     again = setTimeout(() => setAttempt((n) => n + 1), BUSY_RETRY_MS);
                     return;
@@ -410,6 +443,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
                     ...(link?.billingGrant ? { billingGrant: link.billingGrant } : {}),
                     ...(link?.methods ? { methods: link.methods } : {})
                 });
+                asked.current = true; // the visitor is here, signing in
             } catch (e) {
                 if ((e as { code?: string }).code !== 'cancelled') {
                     setError(e instanceof Error ? e.message : 'The sign-in did not complete.');
@@ -436,6 +470,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
             setError(null);
             try {
                 await auth.connect(el);
+                asked.current = true;
                 setAttempt((n) => n + 1);
                 return 'ready';
             } catch (e) {
@@ -514,8 +549,10 @@ export function DriveProvider({ children }: { children: ReactNode }) {
         [session]
     );
 
+    // From a click: this opening may ask the wallet.
     const reconnect = useCallback(async () => {
         setError(null);
+        asked.current = true;
         setAttempt((n) => n + 1);
     }, []);
 
@@ -539,6 +576,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
                 error,
                 session,
                 approval,
+                needsApproval,
                 me,
                 profile,
                 name: displayName(profile, me),

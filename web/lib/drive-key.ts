@@ -23,6 +23,7 @@
 
 import type { AppChannel, AppResponse } from '@privasys/auth';
 import { decodeError, ok, textOf, timed } from '@privasys/drive-client';
+import { withRequest } from './channel';
 
 /** Where the key stands. 'unknown' until Drive has been asked. */
 export type KeyState = 'unknown' | 'open' | 'locked' | 'operator';
@@ -282,23 +283,12 @@ export function lockedCopy(path: string, status: number, body: string, mine: (dr
 
 /** The channel, with a locked key said in words and reported to `onLocked` when it is the person's own. */
 export function keyAware(ch: AppChannel, mine: (driveID: string) => boolean, onLocked: () => void): AppChannel {
-    return {
-        get transport() {
-            return ch.transport;
-        },
-        get state() {
-            return ch.state;
-        },
-        onState: (cb) => ch.onState(cb),
-        async request(method, path, body, init) {
-            const r = await ch.request(method, path, body, init);
-            if (r.status !== 409) return r;
-            const copy = lockedCopy(path, r.status, textOf(r), mine);
-            if (!copy) return r;
-            if (copy.own && copy.locked) onLocked();
-            return { ...r, body: new TextEncoder().encode(JSON.stringify({ error: copy.message, code: 'vault_key_stale' })) };
-        },
-        stream: (method, path, body, init) => ch.stream(method, path, body, init),
-        openWebSocket: (path) => ch.openWebSocket(path)
-    };
+    return withRequest(ch, async (method, path, body, init) => {
+        const r = await ch.request(method, path, body, init);
+        if (r.status !== 409) return r;
+        const copy = lockedCopy(path, r.status, textOf(r), mine);
+        if (!copy) return r;
+        if (copy.own && copy.locked) onLocked();
+        return { ...r, body: new TextEncoder().encode(JSON.stringify({ error: copy.message, code: 'vault_key_stale' })) };
+    });
 }
