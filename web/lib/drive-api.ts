@@ -669,7 +669,7 @@ export function linkReader(linkID: string, secret: string): AppChannel {
         const { timeout, ...rest } = init ?? {};
         const ms = timeout ?? REQUEST_TIMEOUT_MS;
         try {
-            return await fetch(path, { ...rest, method, headers, body: payload, credentials: 'omit', redirect: 'error', ...(ms > 0 ? { signal: AbortSignal.timeout(ms) } : {}) });
+            return await fetch(path, { ...rest, method, headers, body: payload, credentials: 'omit', redirect: 'error', ...(ms > 0 ? { signal: rest.signal ? AbortSignal.any([rest.signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms) } : {}) });
         } catch (e) {
             if (e instanceof DOMException && e.name === 'TimeoutError') throw new RequestTimeoutError(ms, path);
             throw e;
