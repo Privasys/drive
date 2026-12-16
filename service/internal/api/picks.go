@@ -51,6 +51,10 @@ const (
 	pickMaxFiles = 20
 	pickMaxBytes = 100 << 20
 	pickPerHour  = 30
+	// pickStagingCap bounds the bytes of save uploads staged on /data at
+	// once, across all picks: staging comes before the pick is consumed, so
+	// without it one app could fill the volume with uploads that never commit.
+	pickStagingCap = 4 * pickMaxBytes
 
 	// scopeCreate is a save pick's scope: one new file in the folder. It is
 	// not write, so no ordinary route would honour it even if one were asked.
@@ -117,8 +121,8 @@ type pickResult struct {
 }
 
 func (s *Server) handlePickApp(w http.ResponseWriter, r *http.Request, p *Principal) {
-	if !p.IsUser() || p.Guest {
-		httpError(w, http.StatusForbidden, errors.New("only a Drive holder can choose files for an app"))
+	if !pickHolder(p) {
+		httpError(w, http.StatusForbidden, errors.New("files are chosen for an app only in Drive's own page"))
 		return
 	}
 	appID := pickAppID(r.PathValue("appID"))
@@ -145,8 +149,8 @@ func (s *Server) handlePickApp(w http.ResponseWriter, r *http.Request, p *Princi
 }
 
 func (s *Server) handleCreatePick(w http.ResponseWriter, r *http.Request, p *Principal) {
-	if !p.IsUser() || p.Guest {
-		httpError(w, http.StatusForbidden, errors.New("only a Drive holder can choose files for an app"))
+	if !pickHolder(p) {
+		httpError(w, http.StatusForbidden, errors.New("files are chosen for an app only in Drive's own page"))
 		return
 	}
 	var req createPickRequest
@@ -247,6 +251,16 @@ func (s *Server) handleCreatePick(w http.ResponseWriter, r *http.Request, p *Pri
 		})
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// pickHolder reports whether p is the person themself, in Drive's page: their
+// sealed session from Drive's web UI (the wallet-vouched sub the enclave relay
+// asserts), never an app. The choice in that page is the consent, so nothing
+// an app could hold for the person may make a pick: not an AppGrant, not an
+// attested caller acting for them, and not a bearer token, which an app could
+// have been given for that person. A guest (no wallet) owns no drive.
+func pickHolder(p *Principal) bool {
+	return p != nil && p.IsUser() && p.Via == viaSealed && !p.Guest
 }
 
 type plannedPick struct {
@@ -475,10 +489,28 @@ func (s *Server) handlePickUpload(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusRequestEntityTooLarge, fmt.Errorf("a file is at most %d MB", pickMaxBytes>>20))
 		return
 	}
+	// One upload at a time per pick: a second, while the first is staging,
+	// would only take space on /data that the pick can never commit twice.
+	if _, busy := s.pickInflight.LoadOrStore(g.ID, struct{}{}); busy {
+		httpError(w, http.StatusConflict, errors.New("an upload for this pick is already in progress"))
+		return
+	}
+	defer s.pickInflight.Delete(g.ID)
+	// And a bound on everything staged at once, reserving the declared size,
+	// or the most a file may be when none is declared.
+	reserve := int64(pickMaxBytes)
+	if r.ContentLength >= 0 {
+		reserve = r.ContentLength
+	}
+	if !s.reservePickStaging(reserve) {
+		httpError(w, http.StatusServiceUnavailable, errors.New("Drive is busy receiving other files; try again shortly"))
+		return
+	}
+	defer s.releasePickStaging(reserve)
 	// Stage the whole body first. Nothing is consumed until it has arrived
 	// within the limit, so an upload that fails on the way leaves the pick
 	// usable; only the commit below consumes it.
-	staged, size, err := s.stagePickBody(r.Body)
+	staged, size, err := s.stagePickBody(r.Body, reserve)
 	if err != nil {
 		var pe *pickError
 		if errors.As(err, &pe) {
@@ -532,7 +564,27 @@ func pickPrincipal(g *grants.Grant, scope grants.Scope) *Principal {
 	return &Principal{Sub: g.Subject, Via: viaAppGrant, Grant: &c}
 }
 
-func (s *Server) stagePickBody(body io.Reader) (*os.File, int64, error) {
+// reservePickStaging takes n bytes of the staging allowance, or reports that
+// it is used up.
+func (s *Server) reservePickStaging(n int64) bool {
+	s.pickMu.Lock()
+	defer s.pickMu.Unlock()
+	if s.pickStaged+n > pickStagingCap {
+		return false
+	}
+	s.pickStaged += n
+	return true
+}
+
+func (s *Server) releasePickStaging(n int64) {
+	s.pickMu.Lock()
+	s.pickStaged -= n
+	s.pickMu.Unlock()
+}
+
+// stagePickBody writes the body to /data, refusing it past limit bytes (the
+// declared length, or the most a file may be).
+func (s *Server) stagePickBody(body io.Reader, limit int64) (*os.File, int64, error) {
 	dir := s.stagingDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, 0, err
@@ -541,9 +593,9 @@ func (s *Server) stagePickBody(body io.Reader) (*os.File, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	n, err := io.Copy(f, io.LimitReader(body, pickMaxBytes+1))
-	if err == nil && n > pickMaxBytes {
-		err = pickErr(http.StatusRequestEntityTooLarge, "a file is at most %d MB", pickMaxBytes>>20)
+	n, err := io.Copy(f, io.LimitReader(body, limit+1))
+	if err == nil && n > limit {
+		err = pickErr(http.StatusRequestEntityTooLarge, "the file is larger than declared, or than %d MB", pickMaxBytes>>20)
 	}
 	if err != nil {
 		f.Close()

@@ -102,9 +102,11 @@ type Server struct {
 
 	// The file picker (picks.go): per-holder rate limit and the control
 	// plane lookups of the apps asking.
-	pickLimiter pickLimiter
-	pickMu      sync.Mutex
-	pickApps    map[string]pickAppEntry
+	pickLimiter  pickLimiter
+	pickMu       sync.Mutex
+	pickApps     map[string]pickAppEntry
+	pickStaged   int64    // bytes reserved for staged save uploads (pickMu)
+	pickInflight sync.Map // pick grant id -> an upload staging for it
 
 	backendsOnce sync.Once
 	backends     *tenantBackends

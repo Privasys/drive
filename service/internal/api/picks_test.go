@@ -114,7 +114,7 @@ func (f *pickFixture) token(grantID, tenant, node string) string {
 }
 
 func (f *pickFixture) pick(sub, body string) (int, pickResult) {
-	code, b := doReq(f.t, bearerReq(f.t, "POST", f.url+"/v1/picks", sub, body))
+	code, b := doReq(f.t, sealedReq(f.t, "POST", f.url+"/v1/picks", sub, "", body))
 	var out pickResult
 	_ = json.Unmarshal(b, &out)
 	if code != 201 {
@@ -144,7 +144,7 @@ func (f *pickFixture) use(method string, it pickItem, holderTok, peerApp string,
 
 func TestPickAppView(t *testing.T) {
 	f := newPickFixture(t)
-	code, b := doReq(t, bearerReq(t, "GET", f.url+"/v1/picks/apps/"+pickTestApp, "user-1", ""))
+	code, b := doReq(t, sealedReq(t, "GET", f.url+"/v1/picks/apps/"+pickTestApp, "user-1", "", ""))
 	var v pickAppView
 	_ = json.Unmarshal(b, &v)
 	if code != 200 || !v.Connected || v.DisplayName != "Privasys AI" ||
@@ -152,7 +152,7 @@ func TestPickAppView(t *testing.T) {
 		t.Fatalf("app view: %d %s", code, b)
 	}
 	f.personalTenant("user-2")
-	code, b = doReq(t, bearerReq(t, "GET", f.url+"/v1/picks/apps/"+pickTestApp, "user-2", ""))
+	code, b = doReq(t, sealedReq(t, "GET", f.url+"/v1/picks/apps/"+pickTestApp, "user-2", "", ""))
 	_ = json.Unmarshal(b, &v)
 	if code != 200 || v.Connected {
 		t.Fatalf("someone who never connected the app: %d %s", code, b)
@@ -239,17 +239,17 @@ func TestPickSaveOneCommitAndNoOverwrite(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	created, gone := 0, 0
+	created, refused := 0, 0
 	for _, c := range codes {
 		switch c {
 		case http.StatusCreated:
 			created++
-		case http.StatusGone:
-			gone++
+		case http.StatusConflict, http.StatusGone: // still staging, or already committed
+			refused++
 		}
 	}
-	if created != 1 || gone != 1 {
-		t.Fatalf("concurrent uploads: %v, want one 201 and one 410", codes)
+	if created != 1 || refused != 1 {
+		t.Fatalf("concurrent uploads: %v, want one 201 and one 409 or 410", codes)
 	}
 
 	// A second pick for the same name gets a new name, and nothing is
@@ -326,5 +326,97 @@ func TestPickNameAndMime(t *testing.T) {
 		if got := inertMime(in); got != want {
 			t.Errorf("inertMime(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// A pick is made only by the person in Drive's page (their sealed session):
+// never by an app with its capability, nor with a bearer token an app could
+// hold for the person, nor by a guest.
+func TestPickOnlyFromDrivesPage(t *testing.T) {
+	f := newPickFixture(t)
+	body := fmt.Sprintf(`{"app_id":%q,"mode":"open","nonce":"n","files":[{"tenant_id":%q,"node_id":%q}]}`, pickTestApp, f.tenant, f.fileID)
+
+	if code, _ := doReq(t, bearerReq(t, "POST", f.url+"/v1/picks", "user-1", body)); code != http.StatusForbidden {
+		t.Fatalf("bearer: %d, want 403", code)
+	}
+	req, _ := http.NewRequest("POST", f.url+"/v1/picks", strings.NewReader(body))
+	req.Header.Set("Authorization", "AppGrant "+f.capTok["user-1"])
+	req.Header.Set(peerVerifiedHeader, "true")
+	req.Header.Set(peerAppIDHeader, pickTestApp)
+	if code, _ := doReq(t, req); code != http.StatusForbidden {
+		t.Fatalf("the app's own capability: %d, want 403", code)
+	}
+	guest := sealedReq(t, "POST", f.url+"/v1/picks", "user-1", "", body)
+	guest.Header.Set(transportHeader, "direct")
+	if code, _ := doReq(t, guest); code != http.StatusForbidden {
+		t.Fatalf("guest: %d, want 403", code)
+	}
+	if code, _ := f.pick("user-1", body); code != 201 {
+		t.Fatalf("sealed session: %d, want 201", code)
+	}
+}
+
+// Staging comes before the pick is consumed, so it is bounded: one upload in
+// flight per pick, and a cap on all staged bytes.
+func TestPickStagingBounds(t *testing.T) {
+	f := newPickFixture(t)
+	_, res := f.pick("user-1", fmt.Sprintf(`{"app_id":%q,"mode":"save","nonce":"s","tenant_id":%q,"folder_id":%q,"name":"a.txt"}`, pickTestApp, f.tenant, f.folderID))
+	it := res.Items[0]
+
+	f.srv.pickInflight.Store(it.GrantID, struct{}{})
+	if code, _, _ := f.use("PUT", it, f.capTok["user-1"], pickTestApp, []byte("x")); code != http.StatusConflict {
+		t.Fatalf("second upload while one stages: %d, want 409", code)
+	}
+	f.srv.pickInflight.Delete(it.GrantID)
+
+	f.srv.pickMu.Lock()
+	f.srv.pickStaged = pickStagingCap
+	f.srv.pickMu.Unlock()
+	if code, _, _ := f.use("PUT", it, f.capTok["user-1"], pickTestApp, []byte("x")); code != http.StatusServiceUnavailable {
+		t.Fatalf("over the staging cap: %d, want 503", code)
+	}
+	f.srv.pickMu.Lock()
+	f.srv.pickStaged = 0
+	f.srv.pickMu.Unlock()
+
+	// Neither refusal spent the pick, and the allowance is given back.
+	if code, _, _ := f.use("PUT", it, f.capTok["user-1"], pickTestApp, []byte("x")); code != http.StatusCreated {
+		t.Fatalf("upload after refusals: %d, want 201", code)
+	}
+	f.srv.pickMu.Lock()
+	left := f.srv.pickStaged
+	f.srv.pickMu.Unlock()
+	if left != 0 {
+		t.Fatalf("staging allowance not released: %d", left)
+	}
+}
+
+// The commit itself: of concurrent consumers of one grant, exactly one wins.
+func TestPickConsumeIsOnce(t *testing.T) {
+	f := newPickFixture(t)
+	_, res := f.pick("user-1", fmt.Sprintf(`{"app_id":%q,"mode":"save","nonce":"s","tenant_id":%q,"folder_id":%q,"name":"a.txt"}`, pickTestApp, f.tenant, f.folderID))
+	id := res.Items[0].GrantID
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := 0
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := f.srv.Grants.Consume(context.Background(), id, "{}")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if ok {
+				mu.Lock()
+				wins++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if wins != 1 {
+		t.Fatalf("consumers that won: %d, want 1", wins)
 	}
 }
