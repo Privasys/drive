@@ -79,6 +79,9 @@ type appResolution struct {
 	DisplayName string `json:"display_name"`
 	Hostname    string `json:"hostname"`
 	ImageDigest string `json:"image_digest"`
+	// CustomDomains are the app's live custom hostnames (TXT-proven and
+	// re-checked by the control plane), [] when none.
+	CustomDomains []string `json:"custom_domains"`
 }
 
 // resolveApp asks the control plane's public resolve endpoint for an app's

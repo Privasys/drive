@@ -354,7 +354,9 @@ func (s *Server) appFolder(r *http.Request, p *Principal, tenantID, parentID, la
 			return nil, http.StatusInternalServerError, err
 		}
 		for _, g := range owned {
-			if grantNamesApp(g, appID) {
+			// A pick grant on a folder of that name is the holder's choice of
+			// where one file goes, not the app's own folder.
+			if grantKind(g) != capabilityKindFilesPick && grantNamesApp(g, appID) {
 				return existing, http.StatusOK, nil
 			}
 		}

@@ -201,6 +201,26 @@ func (r *Repo) Revoke(ctx context.Context, tenantID, id string) error {
 	return err
 }
 
+// Consume ends a single-use grant, atomically: it reports true to exactly one
+// caller, the one whose update found the grant still open and unexpired. Two
+// concurrent uses of the same grant therefore cannot both proceed. meta
+// replaces the grant's meta in the same update (the record of its use).
+func (r *Repo) Consume(ctx context.Context, id, meta string) (bool, error) {
+	now := r.NowFn()
+	res, err := r.DB.ExecContext(ctx, r.q(
+		`UPDATE grants SET revoked_at = ?, meta = ?
+		 WHERE id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`),
+		now, nullableString(meta), id, now)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
 // ActiveForSubjectOnNode returns the active grant that shares nodeID
 // (in tenantID) with a given recipient subject, or (nil, nil) when none
 // exists. Used to authorise a recipient's read of a shared node. An

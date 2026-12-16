@@ -253,6 +253,7 @@ func (s *Server) serveRange(w http.ResponseWriter, r *http.Request, p *Principal
 		return
 	}
 	defer rc.Close()
+	setInertContentHeaders(w, n.Name)
 	if n.MimeHint != "" {
 		w.Header().Set("Content-Type", n.MimeHint)
 	}
@@ -272,6 +273,7 @@ func (s *Server) streamFull(w http.ResponseWriter, r *http.Request, p *Principal
 		return
 	}
 	defer rc.Close()
+	setInertContentHeaders(w, n.Name)
 	if n.MimeHint != "" {
 		w.Header().Set("Content-Type", n.MimeHint)
 	}
@@ -515,6 +517,11 @@ func (s *Server) handleGrantsMine(w http.ResponseWriter, r *http.Request) {
 		// Only grants for the asserting app id (a key is bound to one app by
 		// the creation rule, but check rather than assume).
 		if grants.NormaliseAppSubject(g.Subject) != appID {
+			continue
+		}
+		// A pick grant is handed to the app with the pick; it is not a
+		// standing folder to rediscover.
+		if grantKind(g) == capabilityKindFilesPick {
 			continue
 		}
 		m := map[string]any{

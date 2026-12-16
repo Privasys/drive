@@ -180,6 +180,7 @@ func (s *Server) handleReadVersion(w http.ResponseWriter, r *http.Request, p *Pr
 		return
 	}
 	defer rc.Close()
+	setInertContentHeaders(w, n.Name)
 	if n.MimeHint != "" {
 		w.Header().Set("Content-Type", n.MimeHint)
 	}

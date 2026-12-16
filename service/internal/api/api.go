@@ -100,6 +100,12 @@ type Server struct {
 	// arrive as sequential sealed parts staged on /data).
 	uploads uploadRegistry
 
+	// The file picker (picks.go): per-holder rate limit and the control
+	// plane lookups of the apps asking.
+	pickLimiter pickLimiter
+	pickMu      sync.Mutex
+	pickApps    map[string]pickAppEntry
+
 	backendsOnce sync.Once
 	backends     *tenantBackends
 
@@ -537,6 +543,12 @@ func (s *Server) Routes() http.Handler {
 	// the authenticated user, so the wallet can show and end what it granted
 	// without ever naming an ownership boundary. See capabilities_holder.go.
 	mux.Handle("GET /v1/capabilities", s.auth(s.handleListCapabilities))
+	// The file picker (picks.go): the holder chooses in Drive's page, the
+	// app uses what was chosen, once, as an attested caller.
+	mux.Handle("GET /v1/picks/apps/{appID}", s.auth(s.handlePickApp))
+	mux.Handle("POST /v1/picks", s.auth(s.handleCreatePick))
+	mux.HandleFunc("GET /v1/pick/{grantID}/content", s.handlePickDownload)
+	mux.HandleFunc("PUT /v1/pick/{grantID}/content", s.handlePickUpload)
 	// The holder's window onto the folders apps keep for them (appfolders.go).
 	mux.Handle("GET /v1/app-folders", s.auth(s.handleAppFolders))
 	mux.Handle("GET /v1/app-folders/{app}/files", s.auth(s.handleAppFolderFiles))
@@ -660,50 +672,15 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, *Principal))
 // presented by another, is refused. Users need none of this: their own
 // credential (bearer or sealed session) is checked on its own terms.
 func (s *Server) verifyAppGrant(r *http.Request, tok string) (*Principal, error) {
-	ctx := r.Context()
-	env, err := grants.ParseToken(tok)
+	g, env, err := s.verifyAppGrantToken(r, tok)
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
-	if env.Exp > 0 && now.Unix() > env.Exp {
-		return nil, errors.New("token expired")
-	}
-	if env.Aud != appGrantAudience {
-		return nil, fmt.Errorf("audience %q != %q", env.Aud, appGrantAudience)
-	}
-	if env.JTI == "" {
-		return nil, errors.New("token has no jti")
-	}
-	g, err := s.Grants.Get(ctx, env.JTI)
-	if err != nil {
-		return nil, errors.New("grant not found")
-	}
-	if !g.IsActive(now) {
-		return nil, errors.New("grant revoked or expired")
-	}
-	if !strings.HasPrefix(g.Subject, grants.SubjectApp) {
-		return nil, errors.New("grant is not an app grant")
-	}
-	if g.TenantID != env.Sub || g.NodeID != env.Node {
-		return nil, errors.New("token does not match the grant")
-	}
-	bound, err := decodePubkey(g.BindingPubkey)
-	if err != nil || len(bound) == 0 {
-		return nil, errors.New("grant has no binding key")
-	}
-	presented, err := decodePubkey(env.PK)
-	if err != nil || !bytes.Equal(bound, presented) {
-		return nil, errors.New("signing key does not match the grant binding")
-	}
-	if !peerVerified(r) {
-		return nil, errAppNotAttested
-	}
-	want := grants.NormaliseAppSubject(g.Subject)
-	appID := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(r.Header.Get(peerAppIDHeader))), "-", "")
-	digest := strings.ToLower(strings.TrimSpace(r.Header.Get(peerImageDigestHeader)))
-	if want == "" || (want != appID && want != digest) {
-		return nil, errors.New("attested caller is not the app this grant was approved for")
+	// A pick grant (picks.go) is single use and answers only on its own
+	// route, which consumes it. Accepted here it would read or write again
+	// through the ordinary routes, as often as the app liked.
+	if grantKind(g) == capabilityKindFilesPick {
+		return nil, errors.New("a pick grant is used only on /v1/pick")
 	}
 	// A files.ai grant makes the app the holder's assistant over their AI
 	// scope, acting for the holder who minted it: every assistant gate
@@ -714,6 +691,60 @@ func (s *Server) verifyAppGrant(r *http.Request, tok string) (*Principal, error)
 	}
 	return &Principal{Sub: g.Subject, Via: viaAppGrant, Grant: g, Env: env}, nil
 }
+
+// verifyAppGrantToken is everything verifyAppGrant checks about the token,
+// the grant row and the attested caller, whatever the kind of grant.
+func (s *Server) verifyAppGrantToken(r *http.Request, tok string) (*grants.Grant, *grants.Envelope, error) {
+	ctx := r.Context()
+	env, err := grants.ParseToken(tok)
+	if err != nil {
+		return nil, nil, err
+	}
+	now := time.Now().UTC()
+	if env.Exp > 0 && now.Unix() > env.Exp {
+		return nil, nil, errors.New("token expired")
+	}
+	if env.Aud != appGrantAudience {
+		return nil, nil, fmt.Errorf("audience %q != %q", env.Aud, appGrantAudience)
+	}
+	if env.JTI == "" {
+		return nil, nil, errors.New("token has no jti")
+	}
+	g, err := s.Grants.Get(ctx, env.JTI)
+	if err != nil {
+		return nil, nil, errors.New("grant not found")
+	}
+	if !g.IsActive(now) {
+		return nil, nil, errGrantInactive
+	}
+	if !strings.HasPrefix(g.Subject, grants.SubjectApp) {
+		return nil, nil, errors.New("grant is not an app grant")
+	}
+	if g.TenantID != env.Sub || g.NodeID != env.Node {
+		return nil, nil, errors.New("token does not match the grant")
+	}
+	bound, err := decodePubkey(g.BindingPubkey)
+	if err != nil || len(bound) == 0 {
+		return nil, nil, errors.New("grant has no binding key")
+	}
+	presented, err := decodePubkey(env.PK)
+	if err != nil || !bytes.Equal(bound, presented) {
+		return nil, nil, errors.New("signing key does not match the grant binding")
+	}
+	if !peerVerified(r) {
+		return nil, nil, errAppNotAttested
+	}
+	want := grants.NormaliseAppSubject(g.Subject)
+	appID := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(r.Header.Get(peerAppIDHeader))), "-", "")
+	digest := strings.ToLower(strings.TrimSpace(r.Header.Get(peerImageDigestHeader)))
+	if want == "" || (want != appID && want != digest) {
+		return nil, nil, errors.New("attested caller is not the app this grant was approved for")
+	}
+	return g, env, nil
+}
+
+// errGrantInactive refuses a grant that was revoked, used up or has expired.
+var errGrantInactive = errors.New("grant revoked or expired")
 
 // errAppNotAttested refuses an app credential that did not arrive from an
 // attested caller.
@@ -1222,6 +1253,7 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request, p *P
 		return
 	}
 	defer rc.Close()
+	setInertContentHeaders(w, n.Name)
 	if n.MimeHint != "" {
 		w.Header().Set("Content-Type", n.MimeHint)
 	}

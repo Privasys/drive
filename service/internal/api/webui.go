@@ -32,7 +32,7 @@ import (
 // bundle, each page (with its index.txt, the payload Next fetches for a
 // client-side navigation), the not-found page and the icons. Keep in step
 // with the static-unsealed-prefixes label in service/Dockerfile.
-var webUIPaths = []string{"/_next/", "/index.txt", "/l/", "/404", "/favicon/", "/favicon.svg"}
+var webUIPaths = []string{"/_next/", "/index.txt", "/l/", "/pick/", "/404", "/favicon/", "/favicon.svg"}
 
 // mountWebUI adds the UI to mux when the image carries one; a build without
 // WebDir (tests, a bare service) serves the API only.
@@ -57,13 +57,24 @@ func (s *Server) mountWebUI(mux *http.ServeMux) {
 		mux.Handle("GET "+p, static)
 	}
 	// The pages themselves, with the config written in.
-	for route, file := range map[string]string{"/{$}": "index.html", "/l/{$}": "l/index.html"} {
+	for route, file := range map[string]string{"/{$}": "index.html", "/l/{$}": "l/index.html", "/pick/{$}": "pick/index.html"} {
 		page, err := os.ReadFile(filepath.Join(s.WebDir, filepath.FromSlash(file)))
 		if err != nil {
 			continue
 		}
-		mux.Handle("GET "+route, s.toUIOrigin(s.webUIPage(page)))
+		var h http.Handler = s.webUIPage(page)
+		if route == "/pick/{$}" {
+			h = noFrames(h)
+		}
+		mux.Handle("GET "+route, s.toUIOrigin(h))
 	}
+	mux.Handle("GET /pick", s.toUIOrigin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target := "/pick/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusPermanentRedirect)
+	})))
 	// Share links are /l?id=…#secret; the export's page is /l/. The browser
 	// carries the fragment across the redirect.
 	mux.Handle("GET /l", s.toUIOrigin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -181,4 +192,16 @@ func dashedAppID(id string) string {
 		return id
 	}
 	return id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
+}
+
+// noFrames keeps a page out of every frame. The file picker is where a holder
+// hands an app their files: drawn inside another site's frame, a click on it
+// could be one the holder never meant (clickjacking). It opens as a top-level
+// window only.
+func noFrames(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("X-Frame-Options", "DENY")
+		next.ServeHTTP(w, r)
+	})
 }

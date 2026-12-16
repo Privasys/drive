@@ -1192,3 +1192,47 @@ export async function deleteAppFolderPath(
     );
     if (!ok(res)) throw decodeError(res);
 }
+
+// ---- File picker (an app asks; the holder chooses here) -------------------
+
+/** What the picker shows about the app asking, from the control plane. */
+export interface PickApp {
+    app_id: string;
+    display_name: string;
+    /** Where the app's pages are served from: the only places the result goes. */
+    origins: string[];
+    /** False until the holder connected the app to their Drive in the wallet. */
+    connected: boolean;
+}
+
+export interface PickItem {
+    grant_id: string;
+    tenant_id: string;
+    node_id: string;
+    name: string;
+    size?: number;
+    expires_unix: number;
+}
+
+/** What the app receives: one single-use grant per file, or one for the save. */
+export interface PickResult {
+    type: 'privasys-drive-pick';
+    nonce: string;
+    mode: 'open' | 'save';
+    app_id: string;
+    items: PickItem[];
+    origins: string[];
+}
+
+export function getPickApp(session: AppChannel, appID: string): Promise<PickApp> {
+    return json<PickApp>(session, 'GET', `/v1/picks/apps/${encodeURIComponent(appID)}`);
+}
+
+export function createPick(
+    session: AppChannel,
+    body:
+        | { app_id: string; mode: 'open'; nonce: string; files: { tenant_id: string; node_id: string }[] }
+        | { app_id: string; mode: 'save'; nonce: string; tenant_id: string; folder_id: string; name: string }
+): Promise<PickResult> {
+    return json<PickResult>(session, 'POST', '/v1/picks', body);
+}
