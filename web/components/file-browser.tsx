@@ -24,6 +24,7 @@ import { clickSelection } from '~/lib/selection';
 import { fileCount, progressLabel, type TaskProgress } from '~/lib/task-progress';
 import { copyName, type ConflictChoice } from '~/lib/upload-conflict';
 import { useDrive } from '~/lib/use-drive';
+import { errorText } from '~/lib/error-text';
 import { useTrail } from '~/lib/use-trail';
 import { collectDroppedFiles, snapshotEntries } from '~/lib/drop-entries';
 import { ShareDialog } from './share-dialog';
@@ -169,7 +170,7 @@ export function FileBrowser({
             );
             setNodes(kids);
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Could not load this folder.');
+            setError(errorText(e, 'Could not load this folder.'));
         } finally {
             setLoading(false);
         }
@@ -209,7 +210,7 @@ export function FileBrowser({
         try {
             setHits(await searchTenant(session, tenant.id, q, 20));
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Search failed.');
+            setError(errorText(e, 'Search failed.'));
             setActiveSearch('');
         } finally {
             setSearching(false);
@@ -300,7 +301,7 @@ export function FileBrowser({
             const bytes = await downloadFile(session, tenant.id, n.id);
             saveBytes(bytes, n.name, n.mime_hint || 'application/octet-stream');
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Download failed.');
+            setError(errorText(e, 'Download failed.'));
         }
     };
 
@@ -324,7 +325,7 @@ export function FileBrowser({
             );
             saveBytes(bytes, `${name}.zip`, 'application/zip');
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Download failed.');
+            setError(errorText(e, 'Download failed.'));
         } finally {
             setBusy(false);
         }
@@ -389,7 +390,7 @@ export function FileBrowser({
             await uploadQueue(Array.from(files).map((file) => ({ file, dest, label: file.name })));
             await reload();
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Upload failed.');
+            setError(errorText(e, 'Upload failed.'));
         } finally {
             setBusy(false);
             setProgress(null);
@@ -439,7 +440,7 @@ export function FileBrowser({
             await uploadQueue(queued);
             await reload();
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Upload failed.');
+            setError(errorText(e, 'Upload failed.'));
         } finally {
             setBusy(false);
             setProgress(null);
@@ -455,7 +456,7 @@ export function FileBrowser({
             await createFolder(session, tenant.id, current.id, trimmed);
             await reload();
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Could not create the folder.');
+            setError(errorText(e, 'Could not create the folder.'));
         } finally {
             setBusy(false);
         }
@@ -498,7 +499,7 @@ export function FileBrowser({
             forget();
             await reload();
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Delete failed.');
+            setError(errorText(e, 'Delete failed.'));
         } finally {
             setBusy(false);
             setProgress(null);
@@ -514,7 +515,7 @@ export function FileBrowser({
             await setNodeIndexing(session, tenant.id, n.id, n.index_status === 'excluded');
             await reload();
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Could not update search settings.');
+            setError(errorText(e, 'Could not update search settings.'));
         } finally {
             setBusy(false);
         }
@@ -529,7 +530,7 @@ export function FileBrowser({
                 forget();
                 await reload();
             } catch (e) {
-                setError(e instanceof Error ? e.message : 'Move failed.');
+                setError(errorText(e, 'Move failed.'));
             } finally {
                 setBusy(false);
             }

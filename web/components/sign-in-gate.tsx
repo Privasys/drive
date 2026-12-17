@@ -5,27 +5,20 @@ import { DIRECT_SIGN_IN_REFUSED, useDrive } from '~/lib/use-drive';
 
 // Signed in, and the channel to the enclave not open yet: never an empty page.
 // The words wait a moment, so an ordinary load does not flash them. Anything
-// the person must do (approve an updated Drive, wait for a busy one) is the
-// sign-in SDK's own screen, drawn over this.
+// the person must do, or a wait that runs long, is the sign-in SDK's own
+// screen, drawn over this.
 function Opening() {
-    const [waited, setWaited] = useState(0);
+    const [shown, setShown] = useState(false);
     useEffect(() => {
-        const soon = setTimeout(() => setWaited(1), 600);
-        const late = setTimeout(() => setWaited(2), 10_000);
-        return () => {
-            clearTimeout(soon);
-            clearTimeout(late);
-        };
+        const soon = setTimeout(() => setShown(true), 600);
+        return () => clearTimeout(soon);
     }, []);
-    if (waited === 0) return null;
+    if (!shown) return null;
     return (
         <div role="status" className="mx-auto mt-[20vh] max-w-md px-6 text-center">
             <div className="text-lg font-semibold" style={{ color: 'var(--drv-text)' }}>
                 Opening your drive…
             </div>
-            <p className="mt-2 text-sm" style={{ color: 'var(--drv-text-muted)' }}>
-                {waited === 2 ? 'This is taking longer than usual. It continues by itself, for up to a minute.' : '\u00a0'}
-            </p>
         </div>
     );
 }
