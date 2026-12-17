@@ -4,7 +4,9 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { AuthFrame, type AppChannel, type AuthFrameConfig, type Session } from '@privasys/auth';
 
 // The page's sign-in with Privasys ID: one AuthFrame, the session it holds,
-// and the channels it opens to enclave apps.
+// and the channels it opens to enclave apps. The SDK draws the screens around
+// those channels (an approval after an update, waiting on the phone, a busy
+// or restarting enclave, a session that ended): the page draws none of them.
 
 /** What one sign-in asks beyond the configuration: a share link's step-up
  *  attributes, the billing grant that pays for them, and the methods that
@@ -27,9 +29,12 @@ interface AuthContextValue {
     cancel: () => void;
     /** The channel to the enclave app at `host`: sealed for a wallet session,
      *  direct with a token for `audience` otherwise. */
-    app: (host: string, opts?: { audience?: string; silent?: boolean; onApproval?: (reason: string | null) => void }) => Promise<AppChannel>;
+    app: (host: string, opts?: { audience?: string }) => Promise<AppChannel>;
     /** The session's token, or one minted for `audience`. */
     token: (audience?: string) => Promise<string>;
+    /** Ask the person to approve one operation on a key of this app: the
+     *  SDK shows it and the wait on the phone, and resolves with the token. */
+    approve: (request: Record<string, unknown>) => Promise<string>;
     signOut: () => Promise<void>;
 }
 
@@ -44,6 +49,7 @@ const AuthContext = createContext<AuthContextValue>({
     cancel: () => {},
     app: outside,
     token: outside,
+    approve: outside,
     signOut: async () => {}
 });
 
@@ -84,14 +90,15 @@ export function PrivasysAuthProvider({ children, config }: { children: ReactNode
     );
     const cancel = useCallback(() => frameRef.current?.cancel(), []);
     const app = useCallback(
-        (host: string, opts?: { audience?: string; silent?: boolean; onApproval?: (reason: string | null) => void }) => frame().app(host, opts),
+        (host: string, opts?: { audience?: string }) => frame().app(host, opts),
         [frame]
     );
     const token = useCallback((audience?: string) => frame().token(audience), [frame]);
+    const approve = useCallback((request: Record<string, unknown>) => frame().approve(request), [frame]);
     const signOut = useCallback(() => frame().signOut(), [frame]);
 
     return (
-        <AuthContext.Provider value={{ session, loading, connect, cancel, app, token, signOut }}>
+        <AuthContext.Provider value={{ session, loading, connect, cancel, app, token, approve, signOut }}>
             {children}
         </AuthContext.Provider>
     );

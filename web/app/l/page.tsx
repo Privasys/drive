@@ -59,7 +59,7 @@ export default function LinkPage() {
 }
 
 function LinkLanding() {
-    const { status, error: driveError, session, approval, needsApproval, me, signInInto, reconnect, signOut, signedOut, signInAgain } = useDrive();
+    const { status, error: driveError, session, me, signInInto, reconnect, signOut, signedOut, signInAgain } = useDrive();
     // A Drive session that failed, or is taking far longer than it should,
     // is shown for what it is, with a way out. This page used to render
     // only its own errors, so a connection that never came up read as
@@ -509,7 +509,6 @@ function LinkLanding() {
                         <Card>
                             <p className="py-6 text-center text-sm" style={{ color: 'var(--drv-text-muted)' }}>
                                 {error ??
-                                    approval ??
                                     (status === 'error' || status === 'misconfigured'
                                         ? (driveError ?? 'Could not connect to Drive.')
                                         : slow
@@ -523,7 +522,7 @@ function LinkLanding() {
                                         className="rounded-full border px-4 py-1.5 text-sm"
                                         style={{ borderColor: 'var(--drv-border)' }}
                                     >
-                                        {needsApproval ? "Continue" : "Try again"}
+                                        Try again
                                     </button>
                                     {/* Signing out drops the stuck session; the
                                         page then shows the wallet sign-in. */}

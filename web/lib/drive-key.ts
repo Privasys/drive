@@ -6,8 +6,9 @@
 //
 // Drive never holds a credential that could ask for that. It describes what
 // needs approving, and this page, which holds the person's session, asks
-// privasys.id. What comes back is good for that one change to that one key,
-// and is all Drive is given: never the session's own token.
+// privasys.id through the sign-in SDK (AuthFrame.approve). What comes back is
+// good for that one change to that one key, and is all Drive is given: never
+// the session's own token.
 //
 // The page speaks only for the person's key at this Drive: a description
 // naming another key, another kind of operation or another platform is refused
@@ -28,35 +29,35 @@ import { withRequest } from './channel';
 /** Where the key stands. 'unknown' until Drive has been asked. */
 export type KeyState = 'unknown' | 'open' | 'locked' | 'operator';
 
-/** An approval that was asked for and waits for its owner. */
-export interface PendingApproval {
-    /** A phone was notified. Without one, the person opens the wallet. */
-    pushed: boolean;
-    /** Opens this approval in the wallet, when the wallet is on this device. */
-    walletLink?: string;
-}
-
 export interface KeyPlatform {
     /** Control plane base URL. */
     api: string;
-    /** privasys.id. */
-    idp: string;
     /** This Drive's app id. */
     appId: string;
     /** The platform's audience, which the vaults here accept. */
     audience: string;
-    /** The session's platform token, fresh. For the platform and privasys.id only. */
+    /** The session's platform token, fresh. For the platform only. */
     token: () => Promise<string>;
 }
 
+/**
+ * Asks the person to approve one operation on a key, the sign-in SDK's way
+ * (AuthFrame.approve): privasys.id shows it, the wallet card shows what it
+ * binds, and the approval token comes back. Rejects with the SDK's
+ * ConnectError ('cancelled' when closed or declined).
+ */
+export type Approver = (request: Record<string, unknown>) => Promise<string>;
+
 /** Why an approval did not come, in words for the person. */
 export class ApprovalError extends Error {}
+
+/** The person closed or declined the approval: nothing to say, the files stay locked. */
+export class ApprovalCancelled extends ApprovalError {}
 
 const KEY_PATH = '/v1/me/tenant/key';
 const BINDING_VERSION = 2;
 /** How long an approval lives; privasys.id allows no more. */
 const TTL_SECONDS = 300;
-const POLL_MS = 2500;
 
 type FieldType = 'string' | 'number' | 'strings' | 'object' | 'identities';
 
@@ -149,47 +150,19 @@ export async function checkKey(channel: AppChannel): Promise<KeyState> {
     return keyStateOf(await timed(channel, 'POST', KEY_PATH, {}));
 }
 
-const sleep = (ms: number, signal: AbortSignal) =>
-    new Promise<void>((resolve) => {
-        const t = setTimeout(done, ms);
-        function done() {
-            clearTimeout(t);
-            signal.removeEventListener('abort', done);
-            resolve();
-        }
-        signal.addEventListener('abort', done);
-    });
-
-/** The wallet's own address for one approval, and nothing else. */
-const WALLET_LINK = /^privasys-wallet(-dev|-preview)?:\/\/vault-approvals\?vault_op=[A-Za-z0-9_%-]+$/;
-
 /**
- * Have the person approve Drive for their key, and open it. `onAsked` is told
- * once the request is with them. Resolves when the key opens; throws an
- * ApprovalError with what to tell them otherwise.
+ * Have the person approve Drive for their key, and open it. Resolves when the
+ * key opens; throws an ApprovalError with what to tell them otherwise.
  */
-export async function approveKey(
-    channel: AppChannel,
-    platform: KeyPlatform,
-    onAsked: (p: PendingApproval) => void,
-    signal: AbortSignal,
-    wait: (ms: number, signal: AbortSignal) => Promise<void> = sleep
-): Promise<void> {
-    const asPerson = async (method: string, url: string, body?: unknown) =>
-        fetch(url, {
-            method,
-            signal,
-            cache: 'no-store',
-            headers: {
-                Authorization: `Bearer ${await platform.token()}`,
-                ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
-            },
-            ...(body === undefined ? {} : { body: JSON.stringify(body) })
-        });
-
+export async function approveKey(channel: AppChannel, platform: KeyPlatform, approve: Approver): Promise<void> {
     // What the key's rules should become: the platform says which build and
     // machine this Drive now runs on.
-    const granted = await asPerson('POST', `${platform.api}/api/v1/apps/${platform.appId}/data-keys/grant`, {});
+    const granted = await fetch(`${platform.api}/api/v1/apps/${platform.appId}/data-keys/grant`, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${await platform.token()}`, 'Content-Type': 'application/json' },
+        body: '{}'
+    });
     if (!granted.ok) throw new ApprovalError('The platform did not describe the updated Drive. Try again in a moment.');
     const grant = (await granted.json()) as Obj;
     const bundle: Obj = { ...grant, handle: grant.handle_hint };
@@ -208,50 +181,19 @@ export async function approveKey(
     }
     const request = approvalRequest(described, platform.appId, platform.audience);
 
-    const began = await asPerson('POST', `${platform.idp}/fido2/vault-approval/begin`, request);
-    if (!began.ok) throw new ApprovalError('The approval could not be asked for. Try again in a moment.');
-    const opened = (await began.json()) as { vault_op?: string; push_registered?: boolean; approval_deeplink?: string };
-    if (!opened.vault_op) throw new ApprovalError('The approval could not be asked for. Try again in a moment.');
-    onAsked({
-        pushed: opened.push_registered !== false,
-        ...(opened.approval_deeplink && WALLET_LINK.test(opened.approval_deeplink)
-            ? { walletLink: opened.approval_deeplink }
-            : {})
-    });
-
-    const ends = Date.now() + TTL_SECONDS * 1000;
-    while (Date.now() < ends) {
-        await wait(POLL_MS, signal);
-        signal.throwIfAborted();
-        let polled: Response;
-        try {
-            polled = await asPerson(
-                'GET',
-                `${platform.idp}/fido2/vault-approval/token?challenge=${encodeURIComponent(opened.vault_op)}`
-            );
-        } catch {
-            signal.throwIfAborted();
-            continue; // the network, not an answer
+    let approval: string;
+    try {
+        approval = await approve(request);
+    } catch (e) {
+        if ((e as { code?: string }).code === 'cancelled') {
+            throw new ApprovalCancelled('The approval was closed or declined.');
         }
-        if (polled.status === 202 || polled.status === 429 || polled.status >= 500) continue;
-        if (polled.status === 410) {
-            // Declined, or handed out already to an answer this page never got.
-            const { status } = (await polled.json().catch(() => ({}))) as { status?: string };
-            throw new ApprovalError(
-                status === 'declined'
-                    ? 'You declined the approval. Your files stay locked until you approve it.'
-                    : 'Your approval was given but did not reach this page. Ask for a new one.'
-            );
-        }
-        if (!polled.ok) throw new ApprovalError('The approval could not be collected. Try again.');
-        const { access_token: approval } = (await polled.json()) as { access_token?: string };
-        if (!approval) throw new ApprovalError('The approval could not be collected. Try again.');
-        // Adding it to every vault can outlast an ordinary request.
-        const done = await timed(channel, 'POST', KEY_PATH, { ...bundle, approval_token: approval }, 120_000);
-        if (!ok(done)) throw new ApprovalError('Your approval was given, but your key did not open. Try again.');
-        return;
+        throw new ApprovalError('The approval could not be asked for. Try again in a moment.');
     }
-    throw new ApprovalError('The approval was not given in time. Ask for a new one when you are ready.');
+    if (!approval) throw new ApprovalError('The approval could not be collected. Try again.');
+    // Adding it to every vault can outlast an ordinary request.
+    const done = await timed(channel, 'POST', KEY_PATH, { ...bundle, approval_token: approval }, 120_000);
+    if (!ok(done)) throw new ApprovalError('Your approval was given, but your key did not open. Try again.');
 }
 
 export const OPERATOR_COPY =

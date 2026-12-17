@@ -835,13 +835,17 @@ export function FileBrowser({
             )}
             {error && (
                 <div className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-500">
-                    <span className="min-w-0 flex-1">{error}</span>
-                    <button
-                        onClick={() => void reconnect()}
-                        className="shrink-0 rounded-full border border-red-500/40 px-3 py-1 text-xs font-medium hover:bg-red-500/10"
-                    >
-                        Reconnect
-                    </button>
+                    {/* A channel that stopped is the SDK's to explain (its card
+                        covers the page); here only a way back if it was closed. */}
+                    <span className="min-w-0 flex-1">{session.ended ? 'The connection to Drive stopped.' : error}</span>
+                    {session.ended && (
+                        <button
+                            onClick={() => void reconnect()}
+                            className="shrink-0 rounded-full border border-red-500/40 px-3 py-1 text-xs font-medium hover:bg-red-500/10"
+                        >
+                            Reconnect
+                        </button>
+                    )}
                 </div>
             )}
             {newFolder && <NewFolderRow onSubmit={onCreateFolder} onCancel={() => setNewFolder(false)} />}

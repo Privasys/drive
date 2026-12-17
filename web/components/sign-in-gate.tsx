@@ -4,8 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { DIRECT_SIGN_IN_REFUSED, useDrive } from '~/lib/use-drive';
 
 // Signed in, and the channel to the enclave not open yet: never an empty page.
-// The words wait a moment, so an ordinary load does not flash them.
-function Opening({ message }: { message: string | null }) {
+// The words wait a moment, so an ordinary load does not flash them. Anything
+// the person must do (approve an updated Drive, wait for a busy one) is the
+// sign-in SDK's own screen, drawn over this.
+function Opening() {
     const [waited, setWaited] = useState(0);
     useEffect(() => {
         const soon = setTimeout(() => setWaited(1), 600);
@@ -15,16 +17,14 @@ function Opening({ message }: { message: string | null }) {
             clearTimeout(late);
         };
     }, []);
-    if (!message && waited === 0) return null;
+    if (waited === 0) return null;
     return (
         <div role="status" className="mx-auto mt-[20vh] max-w-md px-6 text-center">
             <div className="text-lg font-semibold" style={{ color: 'var(--drv-text)' }}>
                 Opening your drive…
             </div>
-            {/* The wallet is asked to approve Drive (the first time, or again
-                after the enclave changed), or the enclave makes us wait. */}
             <p className="mt-2 text-sm" style={{ color: 'var(--drv-text-muted)' }}>
-                {message ?? (waited === 2 ? 'This is taking longer than usual. It continues by itself, for up to a minute.' : '\u00a0')}
+                {waited === 2 ? 'This is taking longer than usual. It continues by itself, for up to a minute.' : '\u00a0'}
             </p>
         </div>
     );
@@ -38,7 +38,7 @@ function Opening({ message }: { message: string | null }) {
 // and reactions to three outcomes: ready (drive bootstraps), cancelled
 // (a quiet closed panel with a way back in), error (banner with retry).
 export function SignInGate() {
-    const { status, error, approval, needsApproval, reconnect, connectInto, signOut, signedOut, signInAgain } = useDrive();
+    const { status, error, connectInto, signOut, signedOut, signInAgain } = useDrive();
     const ceremonyRef = useRef<HTMLDivElement>(null);
     const started = useRef(false);
     const [closed, setClosed] = useState(false);
@@ -103,15 +103,7 @@ export function SignInGate() {
             {status === 'error' && (
                 <div className="mx-auto mt-6 flex max-w-md items-center gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-500">
                     <span className="flex-1">{error ?? 'Could not connect to Drive.'}</span>
-                    {needsApproval ? (
-                        // From this click only: it asks the person's wallet.
-                        <button
-                            onClick={() => void reconnect()}
-                            className="shrink-0 rounded-full border border-red-500/40 px-3 py-1 text-xs font-medium hover:bg-red-500/10"
-                        >
-                            Continue
-                        </button>
-                    ) : error === DIRECT_SIGN_IN_REFUSED ? (
+                    {error === DIRECT_SIGN_IN_REFUSED ? (
                         // Signing out drops the refused session; the gate
                         // then runs a fresh sign-in.
                         <button
@@ -130,7 +122,7 @@ export function SignInGate() {
                     )}
                 </div>
             )}
-            {status === 'connecting' && <Opening message={approval} />}
+            {status === 'connecting' && <Opening />}
             {/* The SDK gate fills the viewport (page presentation). */}
             <div ref={ceremonyRef} className="min-h-[640px] w-full flex-1" />
         </div>

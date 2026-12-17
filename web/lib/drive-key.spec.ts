@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppChannel } from '@privasys/auth';
-import { approvalRequest, approveKey, checkKey, keyAware, type PendingApproval } from './drive-key';
+import { ApprovalCancelled, approvalRequest, approveKey, checkKey, keyAware } from './drive-key';
 
 const APP = 'cf7a0d58-5468-4168-84c3-41ebe0ce4025';
 const HEX = APP.replaceAll('-', '');
@@ -84,61 +84,58 @@ describe('checkKey', () => {
 
 describe('approveKey', () => {
     afterEach(() => vi.unstubAllGlobals());
-    const LINK = 'privasys-wallet://vault-approvals?vault_op=op%2B1';
-    const run = (tokenAnswers: Response[], driveAfter: [number, unknown] = [200, { status: 'loaded' }], link = LINK) => {
-        const calls: [string, string, unknown][] = [];
+    const run = (approve: (req: Record<string, unknown>) => Promise<string>, driveAfter: [number, unknown] = [200, { status: 'loaded' }]) => {
+        const calls: [string, string][] = [];
         vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-            calls.push([init.method!, url, init.body ? JSON.parse(init.body as string) : undefined]);
+            calls.push([init.method!, url]);
             expect((init.headers as Record<string, string>).Authorization).toBe('Bearer platform-token');
             if (url.endsWith('/data-keys/grant')) return Response.json({ grant: 'g', handle_hint: 'h' });
-            if (url.endsWith('/begin')) return Response.json({ vault_op: 'op+1', push_registered: true, approval_deeplink: link });
-            return tokenAnswers.shift()!;
+            throw new Error('unexpected fetch ' + url);
         });
         const drive = channel((body) =>
             (body as Record<string, unknown>).approval_token
                 ? driveAfter
                 : [409, { error: 'owner_approval_required: approve', approval: described() }]
         );
-        const asked: PendingApproval[] = [];
-        const ctl = new AbortController();
+        const requests: Record<string, unknown>[] = [];
         const done = approveKey(
             drive.ch,
-            { api: 'https://api', idp: 'https://idp', appId: APP, audience: 'privasys-platform', token: async () => 'platform-token' },
-            (p) => asked.push(p),
-            ctl.signal,
-            async () => {}
+            { api: 'https://api', appId: APP, audience: 'privasys-platform', token: async () => 'platform-token' },
+            (req) => {
+                requests.push(req);
+                return approve(req);
+            }
         );
-        return { done, calls, asked, sent: drive.sent, ctl };
+        return { done, calls, requests, sent: drive.sent };
     };
 
-    it('hands Drive the approval and never the session token', async () => {
-        const r = run([new Response('{}', { status: 202 }), Response.json({ access_token: 'approval' })]);
+    it('asks through the SDK, then hands Drive the approval and never the session token', async () => {
+        const r = run(async () => 'approval');
         await r.done;
+        expect(r.requests).toHaveLength(1);
+        expect(r.requests[0].operation).toBe('update_policy_from');
+        expect(r.requests[0].handle).toBe(described().handle);
         expect(r.sent[1]).toEqual({ grant: 'g', handle_hint: 'h', handle: 'h', approval_token: 'approval' });
         expect(JSON.stringify(r.sent)).not.toContain('platform-token');
-        expect(r.asked).toEqual([{ pushed: true, walletLink: LINK }]);
-        expect(r.calls.filter(([m]) => m === 'POST')).toHaveLength(2);
-        expect(r.calls.at(-1)![1]).toContain('challenge=op%2B1');
+        // The platform is asked once; privasys.id only through the SDK.
+        expect(r.calls).toEqual([['POST', 'https://api/api/v1/apps/' + APP + '/data-keys/grant']]);
     });
-    it('says it was declined', async () => {
-        const r = run([new Response('{"status":"declined"}', { status: 410 })]);
-        await expect(r.done).rejects.toThrow(/declined/);
+    it('says it was closed or declined', async () => {
+        const r = run(async () => {
+            throw Object.assign(new Error('x'), { code: 'cancelled' });
+        });
+        await expect(r.done).rejects.toBeInstanceOf(ApprovalCancelled);
         expect(r.sent).toHaveLength(1);
     });
-    it('does not call an approval that was lost declined', async () => {
-        const r = run([new Response('{"status":"collected"}', { status: 410 })]);
-        await expect(r.done).rejects.toThrow(/did not reach this page/);
+    it('says when it could not be asked', async () => {
+        const r = run(async () => {
+            throw Object.assign(new Error('x'), { code: 'failed' });
+        });
+        await expect(r.done).rejects.toThrow(/could not be asked/);
+        expect(r.sent).toHaveLength(1);
     });
-    it.each(['https://evil.example/', 'javascript:alert(1)', 'privasys-wallet://vault-approvals?vault_op=a&x=https://b', 'privasys-wallet://connect?vault_op=a'])(
-        'offers no link but the wallet approval: %s',
-        async (link) => {
-            const r = run([Response.json({ access_token: 'approval' })], undefined, link);
-            await r.done;
-            expect(r.asked).toEqual([{ pushed: true }]);
-        }
-    );
     it('does not call the key open when it is not', async () => {
-        const r = run([Response.json({ access_token: 'approval' })], [502, 'no']);
+        const r = run(async () => 'approval', [502, 'no']);
         await expect(r.done).rejects.toThrow(/did not open/);
     });
 });
