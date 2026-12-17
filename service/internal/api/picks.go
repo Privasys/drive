@@ -121,7 +121,7 @@ type pickResult struct {
 }
 
 func (s *Server) handlePickApp(w http.ResponseWriter, r *http.Request, p *Principal) {
-	if !pickHolder(p) {
+	if !pickHolder(r, p) {
 		httpError(w, http.StatusForbidden, errors.New("files are chosen for an app only in Drive's own page"))
 		return
 	}
@@ -149,7 +149,7 @@ func (s *Server) handlePickApp(w http.ResponseWriter, r *http.Request, p *Princi
 }
 
 func (s *Server) handleCreatePick(w http.ResponseWriter, r *http.Request, p *Principal) {
-	if !pickHolder(p) {
+	if !pickHolder(r, p) {
 		httpError(w, http.StatusForbidden, errors.New("files are chosen for an app only in Drive's own page"))
 		return
 	}
@@ -258,10 +258,20 @@ func (s *Server) handleCreatePick(w http.ResponseWriter, r *http.Request, p *Pri
 // asserts), never an app. The choice in that page is the consent, so nothing
 // an app could hold for the person may make a pick: not an AppGrant, not an
 // attested caller acting for them, and not a bearer token, which an app could
-// have been given for that person. A guest (no wallet) owns no drive.
-func pickHolder(p *Principal) bool {
-	return p != nil && p.IsUser() && p.Via == viaSealed && !p.Guest
+// have been given for that person. The runtime also asserts X-Privasys-Sub for
+// a bearer on the direct leg and for a tool token (naming the tool in
+// X-Privasys-Sub-Via), so the transport must be the sealed session and no tool
+// may be named. A guest (no wallet) owns no drive.
+func pickHolder(r *http.Request, p *Principal) bool {
+	return p != nil && p.IsUser() && p.Via == viaSealed && !p.Guest &&
+		r.Header.Get(transportHeader) == "sealed" &&
+		strings.TrimSpace(r.Header.Get(subViaHeader)) == ""
 }
+
+// subViaHeader names the tool through which the runtime asserted
+// X-Privasys-Sub (a tool token's client). Absent when the person signed in to
+// Drive itself.
+const subViaHeader = "X-Privasys-Sub-Via"
 
 type plannedPick struct {
 	tenantID, nodeID, name string

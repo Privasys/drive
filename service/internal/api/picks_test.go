@@ -113,8 +113,15 @@ func (f *pickFixture) token(grantID, tenant, node string) string {
 	return tok
 }
 
+// pickReq is the person's call from Drive's page: their sealed session.
+func pickReq(t *testing.T, method, url, sub, body string) *http.Request {
+	req := sealedReq(t, method, url, sub, "", body)
+	req.Header.Set(transportHeader, "sealed")
+	return req
+}
+
 func (f *pickFixture) pick(sub, body string) (int, pickResult) {
-	code, b := doReq(f.t, sealedReq(f.t, "POST", f.url+"/v1/picks", sub, "", body))
+	code, b := doReq(f.t, pickReq(f.t, "POST", f.url+"/v1/picks", sub, body))
 	var out pickResult
 	_ = json.Unmarshal(b, &out)
 	if code != 201 {
@@ -144,7 +151,7 @@ func (f *pickFixture) use(method string, it pickItem, holderTok, peerApp string,
 
 func TestPickAppView(t *testing.T) {
 	f := newPickFixture(t)
-	code, b := doReq(t, sealedReq(t, "GET", f.url+"/v1/picks/apps/"+pickTestApp, "user-1", "", ""))
+	code, b := doReq(t, pickReq(t, "GET", f.url+"/v1/picks/apps/"+pickTestApp, "user-1", ""))
 	var v pickAppView
 	_ = json.Unmarshal(b, &v)
 	if code != 200 || !v.Connected || v.DisplayName != "Privasys AI" ||
@@ -152,7 +159,7 @@ func TestPickAppView(t *testing.T) {
 		t.Fatalf("app view: %d %s", code, b)
 	}
 	f.personalTenant("user-2")
-	code, b = doReq(t, sealedReq(t, "GET", f.url+"/v1/picks/apps/"+pickTestApp, "user-2", "", ""))
+	code, b = doReq(t, pickReq(t, "GET", f.url+"/v1/picks/apps/"+pickTestApp, "user-2", ""))
 	_ = json.Unmarshal(b, &v)
 	if code != 200 || v.Connected {
 		t.Fatalf("someone who never connected the app: %d %s", code, b)
@@ -350,6 +357,20 @@ func TestPickOnlyFromDrivesPage(t *testing.T) {
 	guest.Header.Set(transportHeader, "direct")
 	if code, _ := doReq(t, guest); code != http.StatusForbidden {
 		t.Fatalf("guest: %d, want 403", code)
+	}
+	// A wallet bearer on the direct leg: the runtime asserts the sub, but it
+	// is a token an app could hold.
+	direct := sealedReq(t, "POST", f.url+"/v1/picks", "user-1", "", body)
+	direct.Header.Set(transportHeader, "direct")
+	direct.Header.Set(attestationLevelHeader, "verified")
+	if code, _ := doReq(t, direct); code != http.StatusForbidden {
+		t.Fatalf("direct-leg bearer: %d, want 403", code)
+	}
+	// A tool token: the runtime names the tool it came through.
+	tool := pickReq(t, "POST", f.url+"/v1/picks", "user-1", body)
+	tool.Header.Set(subViaHeader, "some-agent")
+	if code, _ := doReq(t, tool); code != http.StatusForbidden {
+		t.Fatalf("tool token: %d, want 403", code)
 	}
 	if code, _ := f.pick("user-1", body); code != 201 {
 		t.Fatalf("sealed session: %d, want 201", code)

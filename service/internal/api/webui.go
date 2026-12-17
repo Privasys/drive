@@ -202,6 +202,9 @@ func noFrames(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		w.Header().Set("X-Frame-Options", "DENY")
+		// The app that opened the picker receives the result through
+		// window.opener, so the page must keep its opener.
+		w.Header().Set("Cross-Origin-Opener-Policy", "unsafe-none")
 		next.ServeHTTP(w, r)
 	})
 }
