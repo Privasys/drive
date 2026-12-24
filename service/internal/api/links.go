@@ -345,19 +345,9 @@ func (s *Server) armLinkBilling(ctx context.Context, p *Principal, meta *linkMet
 		return billingFree, false, nil
 	}
 	meta.PaidAttrs = paid
-	// The sharer's browser funds it next (linkfunding.go). Until then the
-	// link refuses its visitors.
-	if p.Bearer == "" {
-		return billingAwaiting, false, nil
-	}
-	g, err := s.mintLinkBillingGrant(ctx, p, meta, paid, linkID)
-	if err != nil {
-		return "", false, err
-	}
-	meta.BillingGrant = g.ID
-	meta.BillingExpires = grantExpiry(g)
-	meta.BillingCredits = g.QuotedCredits
-	return billingFunded, true, nil
+	// The sharer funds it next, with a payment made out to it
+	// (linkfunding.go). Until then the link refuses its visitors.
+	return billingAwaiting, false, nil
 }
 
 // needsMarketplace reports whether any chosen attribute could be sold or
@@ -849,19 +839,11 @@ func (s *Server) handleRearmLinkBilling(w http.ResponseWriter, r *http.Request, 
 			writeMarketError(w, err)
 			return
 		}
-	} else if p.Bearer == "" {
-		writeMarketError(w, badChoice("grant_id is required: the payment authorisation made out to this link"))
-		return
 	} else {
-		w.Header().Set("Deprecation", "true")
-		grant, err := s.mintLinkBillingGrant(r.Context(), p, &meta, meta.PaidAttrs, g.ID)
-		if err != nil {
-			writeMarketError(w, err)
-			return
-		}
-		meta.BillingGrant = grant.ID
-		meta.BillingExpires = grantExpiry(grant)
-		meta.BillingCredits = grant.QuotedCredits
+		// Drive no longer pays with the caller's token: the payment is
+		// authorised at the platform and made out to the link.
+		httpError(w, http.StatusGone, errBearerMintGone)
+		return
 	}
 	if prior != "" {
 		meta.PriorGrants = append(meta.PriorGrants, prior)

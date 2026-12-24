@@ -1,13 +1,12 @@
-// Package attrbilling reaches the platform's attribute marketplace on
-// behalf of the user doing the asking: the catalogue of disclosable
-// attributes, what a chosen set costs, and the billing grant that funds
-// one recipient's disclosure.
+// Package attrbilling reaches the platform's attribute marketplace as Drive
+// itself: the catalogue of disclosable attributes, and reading and withdrawing
+// the billing grants made out to Drive.
 //
-// Every call carries that user's own bearer token, and that is the
-// security model rather than a convenience. The control plane resolves
-// the payer from the bearer and ignores any payer named in a body, so
-// Drive cannot charge an account that did not authorise the charge. It
-// can only spend a grant the payer minted themselves.
+// Every call carries Drive's attested app identity and no person's token. A
+// sharer authorises a payment at the platform themselves, with their own
+// session, made out to one link; Drive can read and withdraw such a grant,
+// never mint or widen one, so it cannot charge an account that did not
+// authorise the charge.
 package attrbilling
 
 import (
@@ -112,99 +111,8 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("attribute marketplace: %d: %s", e.Status, e.Body)
 }
 
-// Catalogue lists the attributes a sharer may require, with their prices
-// and assurance. Read straight from the platform so a newly published
-// attribute appears without a Drive release.
-func (c *Client) Catalogue(ctx context.Context, bearer string) ([]Attribute, error) {
-	var out struct {
-		Attributes []Attribute `json:"attributes"`
-	}
-	if err := c.do(ctx, http.MethodGet, "/api/v1/attributes", bearer, nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Attributes, nil
-}
-
-// Quote prices a chosen set without committing to it.
-func (c *Client) Quote(ctx context.Context, bearer string, keys []string) (*Quote, error) {
-	var out Quote
-	body := map[string]any{"attributes": keys}
-	if err := c.do(ctx, http.MethodPost, "/api/v1/attribute-billing-grants/quote", bearer, body, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// Mint issues a billing grant against the bearer's own account for one
-// recipient's disclosure at clientID.
-//
-// max_credits is deliberately omitted: it means "whatever this costs
-// when it is spent", which is what a sharer intends. Naming today's
-// figure would turn a price change between minting and the recipient
-// arriving into a failed sign-in.
-func (c *Client) Mint(ctx context.Context, bearer, clientID string, keys []string, ttl time.Duration) (*Grant, error) {
-	var out Grant
-	body := map[string]any{
-		"client_id":   clientID,
-		"attributes":  keys,
-		"ttl_seconds": int64(ttl / time.Second),
-	}
-	if err := c.do(ctx, http.MethodPost, "/api/v1/attribute-billing-grants", bearer, body, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// StandingTerms are the limits a sharer sets on a share that may be opened
-// more than once. MaxUses 1 is a one-off share; zero values mean no limit.
-type StandingTerms struct {
-	MaxUses           int
-	SpendLimitCredits int64
-	// LinkRef binds the grant to one share link (LinkRef below), so the
-	// app it is bound to can tell which link it pays for.
-	LinkRef string
-}
-
-// MintStanding issues a standing grant against the bearer's own account: one
-// payment authorisation for every visitor of a share, counted by the platform
-// only when a disclosure actually happens (a reload or an abandoned sign-in
-// costs nothing), until its limits are reached or it is revoked. It does not
-// expire.
-func (c *Client) MintStanding(ctx context.Context, bearer, clientID string, keys []string, terms StandingTerms) (*Grant, error) {
-	var out Grant
-	body := map[string]any{
-		"client_id":  clientID,
-		"attributes": keys,
-		"standing":   true,
-	}
-	if terms.MaxUses > 0 {
-		body["max_uses"] = terms.MaxUses
-	}
-	if terms.SpendLimitCredits > 0 {
-		body["spend_limit_credits"] = terms.SpendLimitCredits
-	}
-	if terms.LinkRef != "" {
-		body["link_ref"] = terms.LinkRef
-	}
-	if err := c.do(ctx, http.MethodPost, "/api/v1/attribute-billing-grants", bearer, body, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// Revoke withdraws a grant the bearer's account issued.
-func (c *Client) Revoke(ctx context.Context, bearer, grantID string) error {
-	return c.do(ctx, http.MethodDelete, "/api/v1/attribute-billing-grants/"+url.PathEscape(grantID), bearer, nil, nil)
-}
-
-func (c *Client) do(ctx context.Context, method, path, bearer string, body, out any) error {
-	return c.send(ctx, method, path, func(req *http.Request) error {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-		return nil
-	}, body, out)
-}
-
-// doApp is do, authenticated as Drive's attested app identity.
+// doApp calls the marketplace authenticated as Drive's attested app
+// identity. Drive holds no person's token and sends none.
 func (c *Client) doApp(ctx context.Context, method, path string, body, out any) error {
 	if c.Identity == nil {
 		return ErrNoAppIdentity

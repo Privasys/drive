@@ -325,7 +325,41 @@ func billedServer(t *testing.T) (*httptest.Server, *Server, *fakeMarket) {
 		OIDCClientID: "drive-web",
 	})
 	srv.MarketIdentity = testIdentity
+	fundingMarkets.Store(ts.URL, market)
+	t.Cleanup(func() { fundingMarkets.Delete(ts.URL) })
 	return ts, srv, market
+}
+
+// fundingMarkets lets createLink pay for a link the way the sharer's
+// browser does, on servers billedServer wired to a fake marketplace.
+var fundingMarkets sync.Map
+
+// fundAsTheBrowser pays for an unfunded link: a standing grant on the
+// link's terms, made out to it, sent to Drive by its sharer.
+func fundAsTheBrowser(t *testing.T, url string, m *fakeMarket, tenantID, owner string, link map[string]any) map[string]any {
+	t.Helper()
+	var paid []string
+	for _, k := range link["paid_attributes"].([]any) {
+		paid = append(paid, k.(string))
+	}
+	maxUses := 0
+	if link["one_off"] == true {
+		maxUses = 1
+	}
+	limit, _ := link["spend_limit_credits"].(float64)
+	id := m.browserMint(link["id"].(string), m.bound(), paid, maxUses, int64(limit))
+	code, b := doReq(t, bearerReq(t, "POST",
+		fmt.Sprintf("%s/v1/tenants/%s/links/%s/billing-grant", url, tenantID, link["id"]), owner, fmt.Sprintf(`{"grant_id":%q}`, id)))
+	if code != 200 {
+		t.Fatalf("fund link: %d %s", code, b)
+	}
+	var funded map[string]any
+	_ = json.Unmarshal(b, &funded)
+	for _, k := range []string{"billing_state", "billing_credits", "billing_grant_expires_at"} {
+		link[k] = funded[k]
+	}
+	link["billing_grant"] = id
+	return link
 }
 
 func createLink(t *testing.T, url, tenantID, nodeID, owner, body string) map[string]any {
@@ -338,6 +372,9 @@ func createLink(t *testing.T, url, tenantID, nodeID, owner, body string) map[str
 	var out map[string]any
 	if err := json.Unmarshal(b, &out); err != nil {
 		t.Fatal(err)
+	}
+	if m, ok := fundingMarkets.Load(url); ok && out["billing_state"] == billingAwaiting {
+		out = fundAsTheBrowser(t, url, m.(*fakeMarket), tenantID, owner, out)
 	}
 	return out
 }
@@ -444,8 +481,13 @@ func TestShareLinkMintsABillingGrantForThePricedAttributes(t *testing.T) {
 	if !mints[0].Standing || mints[0].TTLSeconds != 0 || mints[0].MaxUses != 0 || mints[0].SpendLimitCredits != 0 {
 		t.Fatalf("grant terms = %+v", mints[0])
 	}
-	if got := market.lastBearer(t); got != "dev:"+owner+":"+owner+"@privasys.org" {
-		t.Fatalf("grant minted with %q, want the sharer's own token", got)
+	// Drive itself never sent the platform a token: the payment was the
+	// sharer's own, and Drive only read it.
+	market.mu.Lock()
+	bearers := len(market.bearers)
+	market.mu.Unlock()
+	if bearers != 0 {
+		t.Fatalf("Drive called the platform with a token %d times", bearers)
 	}
 
 	code, preview := previewLink(t, ts.URL, link["id"].(string), link["secret"].(string))
@@ -509,7 +551,8 @@ func TestPaidAttributeMustBeProvenNotAsserted(t *testing.T) {
 	}
 }
 
-// A grant funds one sign-in, so a second recipient needs a fresh one.
+// A link's payment is renewed with a new one made out to it; Drive no longer
+// pays with the caller's token.
 func TestRearmMintsAGrantForTheNextRecipient(t *testing.T) {
 	ts, _, market := billedServer(t)
 	const owner = "user-1"
@@ -517,19 +560,17 @@ func TestRearmMintsAGrantForTheNextRecipient(t *testing.T) {
 	link := createLink(t, ts.URL, tenantID, nodeID, owner,
 		`{"mode":"restricted","scope":["read"],"required_attributes":["privasys:family_name"]}`)
 
+	// Re-arming with the caller's token is gone: Drive points to fundShareLink.
 	code, b := doReq(t, bearerReq(t, "POST",
 		fmt.Sprintf("%s/v1/tenants/%s/links/%s/billing-grant", ts.URL, tenantID, link["id"]), owner, ""))
-	if code != 200 {
-		t.Fatalf("re-arm: %d %s", code, b)
+	if code != http.StatusGone || !strings.Contains(string(b), "fundShareLink") {
+		t.Fatalf("re-arm with the caller's token: %d %s, want 410", code, b)
 	}
-	market.mu.Lock()
-	mints := len(market.mints)
-	market.mu.Unlock()
-	if mints != 2 {
-		t.Fatalf("re-arm minted %d grants in total, want 2", mints)
-	}
+	first := link["billing_grant"]
+	delete(link, "billing_grant")
+	link = fundAsTheBrowser(t, ts.URL, market, tenantID, owner, link)
 	_, preview := previewLink(t, ts.URL, link["id"].(string), link["secret"].(string))
-	if preview["billing_grant"] != fakeGrantID(2) {
+	if preview["billing_grant"] != link["billing_grant"] || preview["billing_grant"] == first {
 		t.Fatalf("preview still serves the spent grant: %v", preview)
 	}
 
@@ -547,49 +588,27 @@ func TestRearmMintsAGrantForTheNextRecipient(t *testing.T) {
 // sign-in it would only fail.
 func TestExpiredBillingGrantIsWithheld(t *testing.T) {
 	ts, _, market := billedServer(t)
-	market.grantTTL = -time.Minute
 	const owner = "user-1"
 	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
 	link := createLink(t, ts.URL, tenantID, nodeID, owner,
 		`{"mode":"restricted","scope":["read"],"required_attributes":["privasys:document_valid"]}`)
-
+	// A renewal with a payment that lapses a second later.
+	id := market.browserMint(link["id"].(string), market.bound(), []string{"privasys:document_valid"}, 0, 0)
+	soon := time.Now().Add(time.Second)
+	market.mu.Lock()
+	market.grants[id].ExpiresAt = &soon
+	market.mu.Unlock()
+	if code, b := doReq(t, bearerReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/links/%s/billing-grant", ts.URL, tenantID, link["id"]), owner,
+		fmt.Sprintf(`{"grant_id":%q}`, id))); code != 200 {
+		t.Fatalf("renew: %d %s", code, b)
+	}
+	time.Sleep(1200 * time.Millisecond)
 	_, preview := previewLink(t, ts.URL, link["id"].(string), link["secret"].(string))
 	if preview["billing_state"] != billingExpired {
 		t.Fatalf("billing_state = %v, want expired: %v", preview["billing_state"], preview)
 	}
 	if _, served := preview["billing_grant"]; served {
 		t.Fatalf("expired grant handed to the visitor: %v", preview)
-	}
-}
-
-// A share the sharer meant to pay for and could not is no share at all:
-// carrying on would leave attributes that look required but are only
-// typed in.
-func TestShareFailsWhenTheGrantCannotBeMinted(t *testing.T) {
-	ts, _, market := billedServer(t)
-	market.refuse = true
-	const owner = "user-1"
-	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
-
-	code, b := doReq(t, bearerReq(t, "POST",
-		fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenantID, nodeID), owner,
-		`{"mode":"restricted","scope":["read"],"required_attributes":["privasys:document_valid"]}`))
-	if code != http.StatusBadRequest {
-		t.Fatalf("unfundable share: want 400, got %d %s", code, b)
-	}
-	code, b = doReq(t, bearerReq(t, "GET",
-		fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenantID, nodeID), owner, ""))
-	if code != 200 {
-		t.Fatalf("list links: %d %s", code, b)
-	}
-	var listed struct {
-		Links []linkView `json:"links"`
-	}
-	if err := json.Unmarshal(b, &listed); err != nil {
-		t.Fatal(err)
-	}
-	if len(listed.Links) != 0 {
-		t.Fatalf("an unfunded link was created anyway: %s", b)
 	}
 }
 

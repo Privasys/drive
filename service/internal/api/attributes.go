@@ -66,11 +66,6 @@ func (s *Server) marketIdentity() attrbilling.IdentityHeaders {
 
 var errNoMarket = errors.New("attribute billing is not configured on this instance (needs mgmt_base_url and oidc_client_id)")
 
-// errNoPayer explains the one thing a sealed-session sharer cannot do.
-// The payer is resolved from a platform bearer token; a session-relay
-// identity carries no token, so there is no account to charge.
-var errNoPayer = errors.New("requiring paid attributes needs a platform bearer token: the marketplace charges the token's own account")
-
 // handleAttributeCatalogue lists what a sharer may require, priced. Read
 // live from the platform rather than mirrored here, so an attribute
 // published by a new provider is offerable without a Drive release.
@@ -183,19 +178,6 @@ var clientAllowlist = func(ctx context.Context, clientID string) ([]string, erro
 	return body.RequiredAttributes, nil
 }
 
-// marketFor returns the marketplace client for a caller who can pay,
-// naming the missing half when they cannot.
-func (s *Server) marketFor(p *Principal) (*attrbilling.Client, error) {
-	m := s.marketClient()
-	if m == nil {
-		return nil, errNoMarket
-	}
-	if p.Bearer == "" {
-		return nil, errNoPayer
-	}
-	return m, nil
-}
-
 // choiceError is a refusal aimed at the person choosing the attributes
 // rather than at the platform, so it answers 400: the share they asked
 // for cannot exist, and the fix is to choose differently.
@@ -230,7 +212,7 @@ func writeMarketError(w http.ResponseWriter, err error) {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
-	if errors.Is(err, errNoMarket) || errors.Is(err, errNoPayer) || errors.Is(err, errNoReferential) {
+	if errors.Is(err, errNoMarket) || errors.Is(err, errNoReferential) {
 		httpError(w, http.StatusPreconditionFailed, err)
 		return
 	}
@@ -418,36 +400,6 @@ func attributeClaim(id *oidc.Identity, claim string) string {
 	default:
 		return ""
 	}
-}
-
-// mintLinkBillingGrant issues a grant covering the paid attributes,
-// charged to the sharer making the request: a standing grant that funds
-// every visitor of the link (one, for a one-off link) up to its spend
-// limit, counted by the platform only when a disclosure happens. It marks
-// meta as funded by it.
-//
-// Deprecated: Drive receives the caller's platform token for this, which it
-// must not once it signs people in with its own client. It stays, unwidened,
-// for callers of @privasys/drive-sdk before 0.3.0, and goes in the first
-// build after 0.3.0 is published, and in any case before own_subjects is set.
-// The grant names its link (link_ref), so Drive can withdraw it as itself.
-func (s *Server) mintLinkBillingGrant(ctx context.Context, p *Principal, meta *linkMeta, paid []string, linkID string) (*attrbilling.Grant, error) {
-	log.Printf("links: deprecated bearer mint for link %.8s", linkID)
-	m, err := s.marketFor(p)
-	if err != nil {
-		return nil, err
-	}
-	terms := attrbilling.StandingTerms{SpendLimitCredits: meta.SpendLimitCredits}
-	if meta.OneOff {
-		terms = attrbilling.StandingTerms{MaxUses: 1}
-	}
-	terms.LinkRef = attrbilling.LinkRef(linkID)
-	g, err := m.MintStanding(ctx, p.Bearer, s.CurrentConfig().OIDCClientID, paid, terms)
-	if err != nil {
-		return nil, err
-	}
-	meta.BillingStanding = true
-	return g, nil
 }
 
 // ProofVerifier checks a paid attribute's proof (see package disclosure).

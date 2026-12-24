@@ -19,11 +19,13 @@ import (
 // browserMint stands in for the sharer's browser authorising the payment at
 // the platform for one link: a standing grant bound to client and to linkID.
 func (m *fakeMarket) browserMint(linkID, client string, attrs []string, maxUses int, limit int64) string {
-	id := uuid.NewString()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.grants[id] = &fakeGrant{ID: id, mintCall: mintCall{ClientID: client, Attributes: attrs, Standing: true,
-		MaxUses: maxUses, SpendLimitCredits: limit, LinkRef: attrbilling.LinkRef(linkID)}}
+	call := mintCall{ClientID: client, Attributes: attrs, Standing: true,
+		MaxUses: maxUses, SpendLimitCredits: limit, LinkRef: attrbilling.LinkRef(linkID)}
+	m.mints = append(m.mints, call)
+	id := fakeGrantID(len(m.mints))
+	m.grants[id] = &fakeGrant{ID: id, mintCall: call}
 	return id
 }
 
@@ -374,35 +376,28 @@ func TestAPresentedProofIsVerified(t *testing.T) {
 	}
 }
 
-// The bearer mint (SDK callers before 0.3.0) still works, says it is
-// deprecated, and names its link, so Drive can withdraw it as itself.
-func TestTheBearerMintIsDeprecatedAndNamesItsLink(t *testing.T) {
+// Drive no longer pays with the caller's token: a bearer caller's paid link
+// is created unfunded like any other, and the old re-arm answers 410.
+func TestTheBearerMintIsGone(t *testing.T) {
 	ts, _, market := billedServer(t)
 	const owner = "user-1"
 	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
-	req := bearerReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenantID, nodeID), owner,
-		`{"mode":"restricted","required_attributes":["document_valid"]}`)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
+	code, b := doReq(t, bearerReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenantID, nodeID), owner,
+		`{"mode":"restricted","required_attributes":["document_valid"]}`))
 	var link map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&link)
-	if resp.StatusCode != 201 || resp.Header.Get("Deprecation") != "true" || link["billing_state"] != billingFunded {
-		t.Fatalf("bearer create: %d deprecation=%q %v", resp.StatusCode, resp.Header.Get("Deprecation"), link)
+	_ = json.Unmarshal(b, &link)
+	if code != 201 || link["billing_state"] != billingAwaiting {
+		t.Fatalf("bearer create: %d %s", code, b)
+	}
+	code, b = doReq(t, bearerReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/links/%s/billing-grant", ts.URL, tenantID, link["id"]), owner, ""))
+	if code != http.StatusGone || !strings.Contains(string(b), "fundShareLink") {
+		t.Fatalf("re-arm with the caller's token: %d %s", code, b)
 	}
 	market.mu.Lock()
-	mints := append([]mintCall(nil), market.mints...)
+	mints, bearers := len(market.mints), len(market.bearers)
 	market.mu.Unlock()
-	if len(mints) != 1 || mints[0].LinkRef != attrbilling.LinkRef(link["id"].(string)) {
-		t.Fatalf("minted %+v, want one grant naming the link", mints)
-	}
-	if code, b := doReq(t, bearerReq(t, "DELETE", fmt.Sprintf("%s/v1/tenants/%s/grants/%s", ts.URL, tenantID, link["id"]), owner, "")); code != http.StatusNoContent {
-		t.Fatalf("delete: %d %s", code, b)
-	}
-	if got := market.revokedByApp(); len(got) != 1 {
-		t.Fatalf("the bearer-minted grant was not withdrawn as Drive: %v", got)
+	if mints != 0 || bearers != 0 {
+		t.Fatalf("Drive called the platform with a token: %d mints, %d bearer calls", mints, bearers)
 	}
 }
 

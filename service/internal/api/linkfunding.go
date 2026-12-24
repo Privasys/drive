@@ -46,6 +46,7 @@ var (
 	errGrantTaken      = errors.New("this payment authorisation already belongs to a link")
 	errFundingRefused  = errors.New("funding_refused: that payment authorisation is not one for this link")
 	errLinkUnfunded    = errors.New("unfunded: the owner of this link has not paid for what it asks visitors to prove yet")
+	errBearerMintGone  = errors.New("gone: Drive no longer pays for a link with the caller's token. Authorise the payment at the platform, made out to the link, and send its grant_id (@privasys/drive-sdk fundShareLink)")
 	errFundAfterCreate = errors.New("a link is funded after it is created: create it, then send the payment authorisation made out to it to its billing-grant route")
 )
 
