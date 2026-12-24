@@ -68,11 +68,24 @@ export interface AttributeQuote {
 /**
  * Billing state of a share link: `funded` (a grant is armed for the next
  * recipient), `free` (the chosen attributes disclose at no charge),
- * `expired` (the grant lapsed before anyone opened the link) or
+ * `expired` (the grant lapsed before anyone opened the link),
  * `unavailable` (nobody could be billed here, so the attributes stay
- * self-asserted).
+ * self-asserted) or `awaiting_funding` (the link refuses visitors until
+ * `fundShareLink` pays for it).
  */
-export type ShareLinkBillingState = "funded" | "free" | "expired" | "unavailable";
+export type ShareLinkBillingState = "funded" | "free" | "expired" | "unavailable" | "awaiting_funding";
+
+/**
+ * The control planes a payment may be authorised at. The platform token is
+ * sent to one of these and nowhere else, so a page or a config cannot
+ * redirect it.
+ */
+export const CONTROL_PLANES = {
+  production: "https://api.developer.privasys.org",
+  test: "https://api.developer.test.privasys.org",
+} as const;
+
+export type ControlPlane = keyof typeof CONTROL_PLANES;
 
 export interface ShareLinkBilling {
   link_id: string;
@@ -96,6 +109,8 @@ export interface ShareLink {
   billing_state?: ShareLinkBillingState;
   billing_credits?: number;
   billing_grant_expires_at?: string;
+  one_off?: boolean;
+  spend_limit_credits?: number;
 }
 
 export interface ShareLinkPreview {
@@ -326,7 +341,10 @@ export class PrivasysDrive {
   /**
    * Mint a share link. `requiredAttributes` takes catalogue keys
    * (`privasys:document_valid`) or bare names; the priced ones come back
-   * in `paid_attributes` with a billing grant charged to the caller.
+   * in `paid_attributes`. A link with paid attributes is then paid for with
+   * `fundShareLink`; until then it refuses its visitors. (Drive versions
+   * before the switch to its own sign-in still fund it here with the
+   * caller's token, marked deprecated.)
    */
   async createShareLink(tenantId: string, nodeId: string, params: {
     mode?: "open" | "restricted";
@@ -346,9 +364,50 @@ export class PrivasysDrive {
   }
 
   /**
-   * Fund the NEXT recipient of a link. A billing grant is single-use, so
-   * a link handed to a second person needs a second grant, charged to
-   * the caller like the first.
+   * Pay for a link's paid attributes: authorise the payment at the platform
+   * with the caller's own platform token, made out to this one link, then
+   * hand Drive its id. Drive checks the payment at the platform before it
+   * takes it. The platform token goes only to the control plane named by
+   * `controlPlane` (CONTROL_PLANES), never to Drive. The sharer pays when a
+   * visitor proves an attribute, up to the link's limits.
+   */
+  async fundShareLink(tenantId: string, link: ShareLink, opts: {
+    platformToken: string;
+    controlPlane: ControlPlane;
+  }): Promise<ShareLinkBilling> {
+    const base = (CONTROL_PLANES as Record<string, string>)[opts.controlPlane];
+    if (!base || !Object.prototype.hasOwnProperty.call(CONTROL_PLANES, opts.controlPlane)) {
+      throw new Error(`unknown control plane ${String(opts.controlPlane)}: use one of ${Object.keys(CONTROL_PLANES).join(", ")}`);
+    }
+    const paid = link.paid_attributes ?? [];
+    if (paid.length === 0) throw new Error("this link has no paid attributes to fund");
+    const offer = await this.req<{ paid: boolean; client_id?: string; reason?: string }>("GET", "/v1/attributes/offer");
+    if (!offer.paid || !offer.client_id) throw new Error(`paid attributes are not available on this Drive (${offer.reason ?? "no client"})`);
+    const body: Record<string, unknown> = {
+      client_id: offer.client_id,
+      attributes: paid,
+      standing: true,
+      link_ref: await linkRef(link.id),
+    };
+    if (link.one_off) body.max_uses = 1;
+    else if (link.spend_limit_credits) body.spend_limit_credits = link.spend_limit_credits;
+    const res = await this.fetcher(`${base}/api/v1/attribute-billing-grants`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${opts.platformToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw await asError(res);
+    const grant = (await res.json()) as { id: string };
+    return this.req<ShareLinkBilling>("POST", `/v1/tenants/${enc(tenantId)}/links/${enc(link.id)}/billing-grant`,
+      JSON.stringify({ grant_id: grant.id }), "application/json");
+  }
+
+  /**
+   * Fund a link with the caller's Drive token, which Drive passes to the
+   * platform.
+   *
+   * @deprecated Use `fundShareLink`: Drive stops accepting a platform token
+   * when it moves to its own sign-in, and this then answers 410.
    */
   async rearmShareLinkBilling(tenantId: string, linkId: string): Promise<ShareLinkBilling> {
     return this.req<ShareLinkBilling>("POST", `/v1/tenants/${enc(tenantId)}/links/${enc(linkId)}/billing-grant`);
@@ -414,6 +473,12 @@ export class PrivasysDrive {
 }
 
 function enc(s: string): string { return encodeURIComponent(s); }
+
+/** The reference a payment carries for its link: sha256 of the link id. */
+export async function linkRef(linkId: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(linkId));
+  return "sha256:" + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 async function asError(res: Response): Promise<DriveError> {
   let msg = res.statusText;

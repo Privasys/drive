@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PrivasysDrive, DriveError } from "./index.ts";
+import { PrivasysDrive, DriveError, linkRef } from "./index.ts";
 
 interface Recorded {
   url: string;
@@ -200,4 +200,62 @@ test("setupPersonalDrive chains tenant, grant fetch and key provisioning", async
   assert.equal(out.key.status, "provisioned");
   assert.equal(calls.length, 3);
   assert.match(calls[1], /mgmt\.example\/api\/v1\/apps\/app-1\/data-keys\/grant/);
+});
+
+test("fundShareLink sends the platform token only to the pinned control plane, made out to the link", async () => {
+  const calls: Recorded[] = [];
+  const drive = PrivasysDrive.connect({
+    baseUrl: "https://drive.example",
+    token: "drive-tok",
+    fetch: makeFakeFetch((r) => {
+      calls.push(r);
+      if (r.url === "https://drive.example/v1/attributes/offer") {
+        return new Response(JSON.stringify({ paid: true, client_id: "privasys-drive" }), { status: 200 });
+      }
+      if (r.url === "https://api.developer.privasys.org/api/v1/attribute-billing-grants") {
+        return new Response(JSON.stringify({ id: "11111111-2222-4333-8444-555555555555" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ link_id: "L1", billing_state: "funded", billing_credits: 30 }), { status: 200 });
+    }),
+  });
+  const link = { id: "L1", secret: "s", mode: "restricted" as const, scope: ["read"], node_id: "n",
+    paid_attributes: ["privasys:document_valid"], one_off: true };
+  const out = await drive.fundShareLink("T1", link, { platformToken: "platform-tok", controlPlane: "production" });
+  assert.equal(out.billing_state, "funded");
+  const mint = calls.find((c) => c.url.startsWith("https://api.developer.privasys.org/"));
+  assert.ok(mint, "no call to the control plane");
+  assert.equal(mint.headers["authorization"], "Bearer platform-tok");
+  const body = JSON.parse(mint.body ?? "{}");
+  assert.equal(body.client_id, "privasys-drive");
+  assert.equal(body.standing, true);
+  assert.equal(body.max_uses, 1);
+  assert.equal(body.link_ref, await linkRef("L1"));
+  const fund = calls.find((c) => c.url === "https://drive.example/v1/tenants/T1/links/L1/billing-grant");
+  assert.ok(fund, "Drive was not given the payment");
+  assert.equal(JSON.parse(fund.body ?? "{}").grant_id, "11111111-2222-4333-8444-555555555555");
+  for (const c of calls.filter((c) => c.url.startsWith("https://drive.example/"))) {
+    assert.equal(c.headers["authorization"], "Bearer drive-tok", "the platform token reached Drive");
+    assert.ok(!(c.body ?? "").includes("platform-tok"), "the platform token reached Drive");
+  }
+});
+
+test("fundShareLink refuses any control plane but the platform's own", async () => {
+  let called = false;
+  const drive = PrivasysDrive.connect({
+    baseUrl: "https://drive.example",
+    token: "drive-tok",
+    fetch: makeFakeFetch(() => { called = true; return new Response("{}", { status: 200 }); }),
+  });
+  const link = { id: "L1", secret: "s", mode: "restricted" as const, scope: ["read"], node_id: "n", paid_attributes: ["k"] };
+  for (const cp of ["https://evil.example", "constructor", "__proto__", "toString"]) {
+    await assert.rejects(
+      drive.fundShareLink("T1", link, { platformToken: "platform-tok", controlPlane: cp as never }),
+      /unknown control plane/,
+    );
+  }
+  assert.equal(called, false, "a request was made");
+});
+
+test("linkRef is sha256 of the link id", async () => {
+  assert.equal(await linkRef("abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 });
