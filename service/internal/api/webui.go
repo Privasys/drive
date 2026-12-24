@@ -142,6 +142,10 @@ type webUIConfig struct {
 	Audience string `json:"audience,omitempty"`
 	// ClientID is the OAuth client the front signs in with (ui_client_id).
 	ClientID string `json:"clientId,omitempty"`
+	// OwnSubjects tells the front Drive signs people in with subjects of
+	// its own (own_subjects): its key flow then names the account with
+	// privasys.id's owner-binding statements, never a platform token.
+	OwnSubjects bool `json:"ownSubjects,omitempty"`
 }
 
 var hostnameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
@@ -159,6 +163,7 @@ func (s *Server) webUIConfigFor(r *http.Request) webUIConfig {
 		out.LinkClientID = cfg.OIDCClientID
 		out.Audience = cfg.UIAudience
 		out.ClientID = cfg.UIClientID
+		out.OwnSubjects = cfg.OwnSubjects
 	}
 	return out
 }

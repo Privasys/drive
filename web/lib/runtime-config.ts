@@ -27,6 +27,8 @@ export interface DriveRuntimeConfig {
     /** The OAuth client the sign-in uses (ui_client_id). Empty means the
      * built-in client. */
     clientId: string;
+    /** Drive signs people in with subjects of its own (own_subjects). */
+    ownSubjects: boolean;
 }
 
 declare global {
@@ -41,7 +43,8 @@ const FALLBACK: DriveRuntimeConfig = {
     appHost: process.env.NEXT_PUBLIC_DRIVE_APP_HOST ?? '',
     linkClientId: process.env.NEXT_PUBLIC_DRIVE_LINK_CLIENT_ID ?? '',
     audience: process.env.NEXT_PUBLIC_AUTH_AUDIENCE ?? '',
-    clientId: ''
+    clientId: '',
+    ownSubjects: false
 };
 
 function read(): DriveRuntimeConfig {
@@ -52,7 +55,8 @@ function read(): DriveRuntimeConfig {
         appHost: injected?.appHost || FALLBACK.appHost,
         linkClientId: injected?.linkClientId || FALLBACK.linkClientId,
         audience: injected?.audience || FALLBACK.audience,
-        clientId: injected?.clientId || FALLBACK.clientId
+        clientId: injected?.clientId || FALLBACK.clientId,
+        ownSubjects: injected?.ownSubjects === true
     };
 }
 

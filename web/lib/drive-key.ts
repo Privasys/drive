@@ -36,8 +36,36 @@ export interface KeyPlatform {
     appId: string;
     /** The platform's audience, which the vaults here accept. */
     audience: string;
-    /** The session's platform token, fresh. For the platform only. */
+    /** The session's token, fresh. Before the switch to Drive's own subjects
+     * a platform token, for the platform only; after it, Drive's own, used
+     * only to ask privasys.id for owner-binding statements. */
     token: () => Promise<string>;
+    /** Drive signs people in with subjects of its own (RUNTIME.ownSubjects). */
+    ownSubjects?: boolean;
+    /** privasys.id's origin (IDP_ORIGIN). */
+    idp?: string;
+}
+
+/**
+ * privasys.id's statement of the account behind the person's Drive subject,
+ * made out to the control plane (to build the key grant for that account)
+ * or to Drive (to record the account as the key's owner). Each is used once
+ * and sent only to the one it is made out to.
+ */
+async function ownerBinding(platform: KeyPlatform, made: 'control-plane' | 'app'): Promise<string> {
+    const res = await fetch(`${platform.idp ?? 'https://privasys.id'}/session/owner-binding`, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${await platform.token()}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ app_id: platform.appId.replace(/-/g, '').toLowerCase(), for: made }),
+        // Neither the token nor a statement ever follows a redirect.
+        redirect: 'error'
+    });
+    if (res.status === 429) throw new ApprovalError('Too many tries for now. Try again in an hour.');
+    if (!res.ok) throw new ApprovalError('privasys.id could not confirm your account for Drive. Try again in a moment.');
+    const { statement } = (await res.json()) as { statement?: unknown };
+    if (typeof statement !== 'string' || !statement) throw new ApprovalError('privasys.id could not confirm your account for Drive. Try again in a moment.');
+    return statement;
 }
 
 /**
@@ -160,15 +188,27 @@ export async function approveKey(channel: AppChannel, platform: KeyPlatform, app
     const granted = await fetch(`${platform.api}/api/v1/apps/${platform.appId}/data-keys/grant`, {
         method: 'POST',
         cache: 'no-store',
-        headers: { Authorization: `Bearer ${await platform.token()}`, 'Content-Type': 'application/json' },
-        body: '{}'
+        headers: {
+            // After the switch the page holds no platform token: privasys.id
+            // tells the control plane whose key it is, for this call only.
+            Authorization: platform.ownSubjects
+                ? `OwnerBinding ${await ownerBinding(platform, 'control-plane')}`
+                : `Bearer ${await platform.token()}`,
+            'Content-Type': 'application/json'
+        },
+        body: '{}',
+        redirect: 'error'
     });
     if (!granted.ok) throw new ApprovalError('The platform did not describe the updated Drive. Try again in a moment.');
     const grant = (await granted.json()) as Obj;
     const bundle: Obj = { ...grant, handle: grant.handle_hint };
 
     // Drive puts it against the key's present rules, or finds the key opens.
-    const asked = await timed(channel, 'POST', KEY_PATH, bundle);
+    let asked = await timed(channel, 'POST', KEY_PATH, bundle);
+    // A Drive with no recorded key owner yet: privasys.id states it, once.
+    if (platform.ownSubjects && !ok(asked) && /^\s*owner_account_missing\b/.test(decodeError(asked).message)) {
+        asked = await timed(channel, 'POST', KEY_PATH, { ...bundle, owner_binding: await ownerBinding(platform, 'app') });
+    }
     if (ok(asked)) return;
     const state = keyStateOf(asked);
     if (state === 'operator') throw new ApprovalError(OPERATOR_COPY);

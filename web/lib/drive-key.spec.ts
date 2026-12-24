@@ -168,3 +168,85 @@ describe('keyAware', () => {
         expect(r.text).toBe('{"error":"conflict"}');
     });
 });
+
+describe('approveKey on Drive\'s own subjects', () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const run = (missingOwner: boolean) => {
+        const calls: { url: string; auth: string; body: Record<string, unknown> }[] = [];
+        vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+            const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+            calls.push({ url, auth: (init.headers as Record<string, string>).Authorization, body });
+            if (url === 'https://idp/session/owner-binding') {
+                return Response.json({ statement: 'stmt-' + String(body.for), expires_in: 300 });
+            }
+            if (url.endsWith('/data-keys/grant')) return Response.json({ grant: 'g', handle_hint: 'h' });
+            throw new Error('unexpected fetch ' + url);
+        });
+        let first = true;
+        const drive = channel((body) => {
+            const b = body as Record<string, unknown>;
+            if (b.approval_token) return [200, { status: 'loaded' }];
+            if (missingOwner && first) {
+                first = false;
+                return [409, { error: 'owner_account_missing: this Drive has no recorded key owner yet' }];
+            }
+            return [409, { error: 'owner_approval_required: approve', approval: described() }];
+        });
+        const done = approveKey(
+            drive.ch,
+            { api: 'https://api', appId: APP, audience: 'privasys-platform', token: async () => 'drive-token', ownSubjects: true, idp: 'https://idp' },
+            async () => 'approval'
+        );
+        return { done, calls, sent: drive.sent };
+    };
+
+    it('names the account to the control plane with its own statement, never a token', async () => {
+        const r = run(false);
+        await r.done;
+        const cp = r.calls.find((c) => c.url.endsWith('/data-keys/grant'))!;
+        expect(cp.auth).toBe('OwnerBinding stmt-control-plane');
+        const idp = r.calls.filter((c) => c.url === 'https://idp/session/owner-binding');
+        expect(idp).toHaveLength(1);
+        expect(idp[0].auth).toBe('Bearer drive-token');
+        expect(idp[0].body).toEqual({ app_id: APP.replace(/-/g, '').toLowerCase(), for: 'control-plane' });
+        // Drive never sees the control plane's statement, nor the token.
+        expect(JSON.stringify(r.sent)).not.toContain('stmt-control-plane');
+        expect(JSON.stringify(r.sent)).not.toContain('drive-token');
+        expect(JSON.stringify(r.sent)).not.toContain('owner_binding');
+    });
+    it('states the key owner to Drive only when Drive asks for it', async () => {
+        const r = run(true);
+        await r.done;
+        const kinds = r.calls.filter((c) => c.url === 'https://idp/session/owner-binding').map((c) => c.body.for);
+        expect(kinds).toEqual(['control-plane', 'app']);
+        expect(r.sent[1]).toEqual({ grant: 'g', handle_hint: 'h', handle: 'h', owner_binding: 'stmt-app' });
+        expect(JSON.stringify(r.sent)).not.toContain('stmt-control-plane');
+        // The approval that follows carries no statement.
+        expect(r.sent[2]).toEqual({ grant: 'g', handle_hint: 'h', handle: 'h', approval_token: 'approval' });
+    });
+});
+
+describe('approveKey redirects', () => {
+    afterEach(() => vi.unstubAllGlobals());
+    it('lets neither the token nor a statement follow a redirect', async () => {
+        const redirects: [string, RequestRedirect | undefined][] = [];
+        vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+            redirects.push([url, init.redirect]);
+            if (url === 'https://idp/session/owner-binding') return Response.json({ statement: 's' });
+            if (url.endsWith('/data-keys/grant')) return Response.json({ grant: 'g', handle_hint: 'h' });
+            throw new Error('unexpected fetch ' + url);
+        });
+        const drive = channel((body) =>
+            (body as Record<string, unknown>).approval_token
+                ? [200, { status: 'loaded' }]
+                : [409, { error: 'owner_approval_required: approve', approval: described() }]
+        );
+        await approveKey(
+            drive.ch,
+            { api: 'https://api', appId: APP, audience: 'privasys-platform', token: async () => 't', ownSubjects: true, idp: 'https://idp' },
+            async () => 'approval'
+        );
+        expect(redirects.length).toBe(2);
+        for (const [, r] of redirects) expect(r).toBe('error');
+    });
+});

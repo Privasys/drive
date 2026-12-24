@@ -25,7 +25,7 @@ import { useAuth } from './privasys-auth';
 import { withRequest } from './channel';
 import { ApprovalCancelled, ApprovalError, approveKey, checkKey, keyAware, type KeyState } from './drive-key';
 import { isLinkPage } from './link-page';
-import { PLATFORM_AUDIENCE_DEFAULT } from './runtime-config';
+import { IDP_ORIGIN, PLATFORM_AUDIENCE_DEFAULT } from './runtime-config';
 import {
     createWorkspace,
     driveHost,
@@ -417,7 +417,9 @@ export function DriveProvider({ children }: { children: ReactNode }) {
                 api: RUNTIME.apiBase,
                 appId: RUNTIME.appId,
                 audience: RUNTIME.audience || PLATFORM_AUDIENCE_DEFAULT,
-                token: () => auth.token()
+                token: () => auth.token(),
+                ownSubjects: RUNTIME.ownSubjects,
+                idp: IDP_ORIGIN
             },
             auth.approve
         )
