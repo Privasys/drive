@@ -133,6 +133,10 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request, p *Princi
 		h(w, r, p)
 		return
 	}
+	if p.IsLinksAssistant() {
+		s.linksAssistantRead(w, r, p, tool, h)
+		return
+	}
 	t, err := s.Store.PersonalTenantOf(r.Context(), p.Sub)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -211,4 +215,39 @@ func namedNode(body []byte) string {
 		return args.FileID
 	}
 	return args.FolderID
+}
+
+// linksAssistantRead runs a read tool for a files.links grant: only reading a
+// file or a folder's tree, and only inside a share it opened for the user,
+// sent to the tenant that holds it. The user's own Drive is never reached.
+func (s *Server) linksAssistantRead(w http.ResponseWriter, r *http.Request, p *Principal, tool string, h func(http.ResponseWriter, *http.Request, *Principal)) {
+	switch tool {
+	case "read_file", "get_folder_tree", "read_section":
+	default:
+		httpError(w, http.StatusForbidden, errors.New("a files.links grant opens links and reads what they open only"))
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	nodeID := namedNode(body)
+	tenantID, ok := "", false
+	if nodeID != "" {
+		tenantID, ok = s.sharedTenantOf(r.Context(), p.Sub, nodeID)
+	}
+	if !ok {
+		httpError(w, http.StatusForbidden, errors.New("not in a share opened for this user"))
+		return
+	}
+	merged, err := injectTenantID(body, tenantID)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	r2 := r.Clone(r.Context())
+	r2.Body = io.NopCloser(bytes.NewReader(merged))
+	r2.ContentLength = int64(len(merged))
+	h(w, r2, p)
 }

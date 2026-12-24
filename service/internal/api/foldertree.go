@@ -48,7 +48,13 @@ type folderTreeFolder struct {
 func (s *Server) handleFolderTree(w http.ResponseWriter, r *http.Request, p *Principal) {
 	tenantID := r.PathValue("tenantID")
 	folderID := r.PathValue("folderID") // "" = root
-	if p.IsAssistant() {
+	if p.IsLinksAssistant() {
+		// Only inside a share it opened for the user.
+		if !s.assistantMayReadShared(r.Context(), p.Sub, tenantID, folderID) {
+			httpError(w, http.StatusForbidden, errors.New("forbidden"))
+			return
+		}
+	} else if p.IsAssistant() {
 		// The assistant enclave may walk the tree only within an AI-scoped
 		// folder (a whole-tree walk would leak names outside scope), so a
 		// concrete in-scope folderID is required.

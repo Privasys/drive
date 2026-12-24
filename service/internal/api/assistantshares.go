@@ -152,7 +152,7 @@ func (s *Server) toolOpenLink(w http.ResponseWriter, r *http.Request, p *Princip
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
-	if !p.IsAssistant() || p.Sub == "" {
+	if !(p.IsAssistant() || p.IsLinksAssistant()) || p.Sub == "" {
 		httpError(w, http.StatusForbidden, errors.New("forbidden"))
 		return
 	}
@@ -223,7 +223,7 @@ func (s *Server) toolOpenLink(w http.ResponseWriter, r *http.Request, p *Princip
 // toolListShares is the assistant's list_shares: what other people shared
 // with the user that the assistant may read.
 func (s *Server) toolListShares(w http.ResponseWriter, r *http.Request, p *Principal) {
-	if !p.IsAssistant() || p.Sub == "" {
+	if !(p.IsAssistant() || p.IsLinksAssistant()) || p.Sub == "" {
 		httpError(w, http.StatusForbidden, errors.New("forbidden"))
 		return
 	}

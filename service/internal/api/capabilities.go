@@ -45,6 +45,14 @@ const capabilityKindStorageFolder = "storage.folder"
 // the holder from the grant they minted, never from a header the app sets.
 const capabilityKindFilesAI = "files.ai"
 
+// capabilityKindFilesLinks lets an app open, for the holder, the share links
+// other people give them, and read what those links open: open_link,
+// list_shares, and reading inside the shares it opened. Nothing of the
+// holder's own Drive, and nothing written. Separate from files.ai on
+// purpose: it is approved on its own wallet card, and a files.ai grant never
+// gains it. Like files.ai, the holder is the grant's minter.
+const capabilityKindFilesLinks = "files.links"
+
 // Keys that would let a caller select WHOSE data the capability lands on. The
 // boundary is derived from the authenticated user and never supplied: Drive's
 // rule for creating a grant is a user principal with WRITE rights on the
@@ -189,7 +197,7 @@ func (s *Server) handleCreateCapability(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	if req.Kind != "" && req.Kind != capabilityKindStorageFolder && req.Kind != capabilityKindFilesAI {
+	if req.Kind != "" && req.Kind != capabilityKindStorageFolder && req.Kind != capabilityKindFilesAI && req.Kind != capabilityKindFilesLinks {
 		http.Error(w, "unsupported capability kind", http.StatusBadRequest)
 		return
 	}
@@ -223,7 +231,7 @@ func (s *Server) handleCreateCapability(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	if req.Kind == capabilityKindFilesAI {
+	if req.Kind == capabilityKindFilesAI || req.Kind == capabilityKindFilesLinks {
 		s.createAICapability(w, r, p, req, appID, scope)
 		return
 	}
@@ -454,15 +462,16 @@ func grantNamesApp(g *grants.Grant, appID string) bool {
 	return false
 }
 
-// createAICapability mints a files.ai grant: read over the holder's AI scope
-// in their personal Drive, for one app. The grant names no node (the AI scope
+// createAICapability mints a files.ai grant (read over the holder's AI scope
+// in their personal Drive, for one app) or a files.links grant (the same
+// shape; what it reaches is decided at use, see verifyAppGrant). The grant names no node (the AI scope
 // is a set Drive computes, and the holder changes it), so it is tenant-wide in
 // shape and confined at use to the AI-scope node set (see verifyAppGrant).
 func (s *Server) createAICapability(w http.ResponseWriter, r *http.Request, p *Principal,
 	req capabilityRequest, appID string, scope []grants.Scope) {
 	// Read and search only: the AI scope is never written through a grant.
 	if len(scope) != 1 || scope[0] != grants.ScopeRead {
-		http.Error(w, "files.ai grants read only", http.StatusBadRequest)
+		http.Error(w, req.Kind+" grants read only", http.StatusBadRequest)
 		return
 	}
 	tenant, err := s.Store.PersonalTenantOf(r.Context(), p.Sub)
@@ -476,7 +485,7 @@ func (s *Server) createAICapability(w http.ResponseWriter, r *http.Request, p *P
 		Scope:         scope,
 		CreatedBy:     p.Sub,
 		BindingPubkey: req.BindingPubkey,
-		Meta:          capabilityMeta(req, capabilityKindFilesAI, "", appID),
+		Meta:          capabilityMeta(req, req.Kind, "", appID),
 	}
 	if req.ExpiresUnix > 0 {
 		t := time.Unix(req.ExpiresUnix, 0).UTC()

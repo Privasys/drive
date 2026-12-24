@@ -177,6 +177,7 @@ const (
 	viaSealed    authVia = "sealed"    // session-relay sealed transport (X-Privasys-Sub)
 	viaAssistant authVia = "assistant" // confidential-AI enclave acting for a user (§8.7 RAG)
 	viaLink      authVia = "link"      // an open link's own secret, read-only (links_anon.go)
+	viaLinks     authVia = "links"     // an app opening share links for a user (files.links)
 )
 
 // relaySubHeader is the relay-asserted subject. The enclave-os
@@ -255,6 +256,12 @@ func (p *Principal) IsUser() bool { return p.ID != nil }
 // open_link, which gives the user what clicking the link would
 // (assistantshares.go). It never writes content.
 func (p *Principal) IsAssistant() bool { return p.Via == viaAssistant }
+
+// IsLinksAssistant reports whether p is an app acting for a user under a
+// files.links grant. It is not an assistant principal: every assistant and
+// user gate refuses it, and only open_link, list_shares and reading inside
+// the shares it opened let it in.
+func (p *Principal) IsLinksAssistant() bool { return p.Via == viaLinks }
 
 // SetConfig installs (and persists) the instance configuration.
 func (s *Server) SetConfig(c *config.Config) error {
@@ -690,6 +697,11 @@ func (s *Server) verifyAppGrant(r *http.Request, tok string) (*Principal, error)
 	// the holder is taken from the grant, never from a header.
 	if grantKind(g) == capabilityKindFilesAI {
 		return &Principal{Sub: g.CreatedBy, Via: viaAssistant, Grant: g, Env: env, AIGrant: true}, nil
+	}
+	// A files.links grant acts for its minter too, but only over the shares
+	// it opens for them (IsLinksAssistant).
+	if grantKind(g) == capabilityKindFilesLinks {
+		return &Principal{Sub: g.CreatedBy, Via: viaLinks, Grant: g, Env: env}, nil
 	}
 	return &Principal{Sub: g.Subject, Via: viaAppGrant, Grant: g, Env: env}, nil
 }
@@ -1726,6 +1738,9 @@ func (s *Server) canAdmin(ctx context.Context, tenantID, sub string) bool {
 // root); app principals are always confined to their granted node's
 // subtree, so a root-level operation is never allowed on a grant.
 func (s *Server) allowNode(ctx context.Context, p *Principal, tenantID, nodeID string, need grants.Scope) bool {
+	if p.IsLinksAssistant() {
+		return need == grants.ScopeRead && s.assistantMayReadShared(ctx, p.Sub, tenantID, nodeID)
+	}
 	if p.IsAssistant() {
 		// The assistant enclave may only READ, and only inside the tenant's
 		// AI-scoped node set (§8.7 RAG-in-enclave), or inside a share the

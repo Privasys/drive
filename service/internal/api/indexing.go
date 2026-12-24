@@ -698,6 +698,9 @@ func (s *Server) handleReadSection(w http.ResponseWriter, r *http.Request, p *Pr
 // allowNodeRead is the shared read authorisation (tenant member or
 // grant-holder via the share cascade).
 func (s *Server) allowNodeRead(ctx context.Context, p *Principal, tenantID, nodeID string) bool {
+	if p.IsLinksAssistant() {
+		return s.assistantMayReadShared(ctx, p.Sub, tenantID, nodeID)
+	}
 	if p.IsAssistant() {
 		// The assistant enclave may read a node's content only when the user
 		// is a tenant member AND the node is inside the AI-scoped set, or
