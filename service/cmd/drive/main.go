@@ -203,6 +203,7 @@ func serve(args []string) error {
 
 	if !*dev && pf.AppID != "" {
 		srv.FormAnswers = oidc.NewJWKSVerifier(issuer, api.FormAnswerAudience(pf.AppID)).WithType(api.FormAnswerType)
+		srv.OwnerBindings = oidc.NewJWKSVerifier(issuer, api.OwnerBindingAudience(pf.AppID)).WithStatement(api.OwnerBindingType)
 	}
 
 	// Re-apply persisted config on restart: the manager re-arms the

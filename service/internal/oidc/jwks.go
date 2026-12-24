@@ -38,6 +38,8 @@ type JWKSVerifier struct {
 	typ     string          // required JOSE typ (WithType); also demands ES256 and exp
 	// access accepts only access tokens (WithAccessTokens).
 	access bool
+	// statement accepts a token with no sub (WithStatement).
+	statement bool
 	// defaultAudience is what SetAudience("") restores: the list given at
 	// construction, enforced.
 	defaultAudience string
@@ -67,6 +69,15 @@ func NewJWKSVerifier(issuer, audience string) *JWKSVerifier {
 // wallet form answer, that must never pass for anything else.
 func (v *JWKSVerifier) WithType(typ string) *JWKSVerifier {
 	v.typ = typ
+	return v
+}
+
+// WithStatement is WithType for a purpose-made IdP statement that names no
+// subject (an owner binding): Verify then returns it with an empty Sub, and
+// the caller reads its claims.
+func (v *JWKSVerifier) WithStatement(typ string) *JWKSVerifier {
+	v.typ = typ
+	v.statement = true
 	return v
 }
 
@@ -156,7 +167,7 @@ func (v *JWKSVerifier) Verify(ctx context.Context, token string) (*Identity, err
 	id.Sub, _ = claims["sub"].(string)
 	id.Email, _ = claims["email"].(string)
 	id.SID, _ = claims["sid"].(string)
-	if id.Sub == "" {
+	if id.Sub == "" && !v.statement {
 		return nil, errors.New("oidc: token has no sub")
 	}
 	return id, nil

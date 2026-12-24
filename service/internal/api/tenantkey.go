@@ -238,6 +238,10 @@ type tenantKeyRequest struct {
 	// owner_approval_required). It is the only authority Drive presents to
 	// the vaults for a measurement change.
 	ApprovalToken string `json:"approval_token,omitempty"`
+	// OwnerBinding is privasys.id's statement of the account behind the
+	// signed-in subject, for a Drive with no recorded key owner
+	// (ownerbinding.go).
+	OwnerBinding string `json:"owner_binding,omitempty"`
 	// LostEndpoints names the key's members the platform marks as lost (its
 	// vault directory's lost_at), exactly as the key holds them. A measurement
 	// approval leaves them out, within vaultmek.WithoutLost's limits; the
@@ -414,6 +418,14 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 	if req.Grant == "" || req.Handle == "" || len(req.Constellation.Endpoints) == 0 {
 		httpError(w, http.StatusBadRequest, errors.New("grant, handle and constellation.endpoints are required"))
 		return
+	}
+	// A person whose Drive has no recorded key owner yet states it with
+	// privasys.id's owner binding (ownerbinding.go).
+	if req.OwnerBinding != "" {
+		if err := s.takeOwnerBinding(r.Context(), t.ID, p.Sub, req.OwnerBinding); err != nil {
+			httpError(w, ownerBindingStatus(err), err)
+			return
+		}
 	}
 	account, aerr := s.keyAccount(r.Context(), t.ID, p.Sub)
 	if aerr != nil {

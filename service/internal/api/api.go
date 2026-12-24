@@ -56,7 +56,11 @@ type Server struct {
 	// FormAnswers verifies the IdP's answer to a wallet form Drive sent
 	// (formanswer.go). Nil refuses every answer.
 	FormAnswers oidc.Verifier
-	MEK         []byte // single tenant MEK for `--dev`. Production: fetched per tenant from vault.
+	// OwnerBindings verifies privasys.id's owner-binding statement: the
+	// account behind a person's Drive subject, stated once, at key set-up
+	// (ownerbinding.go). Nil turns the route off.
+	OwnerBindings oidc.Verifier
+	MEK           []byte // single tenant MEK for `--dev`. Production: fetched per tenant from vault.
 
 	// Revoked rejects tokens whose IdP session was revoked (long-lived
 	// API keys). Nil disables the check.
