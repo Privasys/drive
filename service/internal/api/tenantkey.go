@@ -415,7 +415,12 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 		httpError(w, http.StatusBadRequest, errors.New("grant, handle and constellation.endpoints are required"))
 		return
 	}
-	ownerRef := dataOwnerRef(p.Sub)
+	account, aerr := s.keyAccount(r.Context(), t.ID, p.Sub)
+	if aerr != nil {
+		httpError(w, http.StatusInternalServerError, aerr)
+		return
+	}
+	ownerRef := dataOwnerRef(account)
 	if !s.ownKeyHandle(req.Handle, ownerRef) {
 		httpError(w, http.StatusBadRequest, errKeyHandleNotOwn)
 		return
@@ -445,7 +450,7 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 			MrenclaveHex: bundle.MrenclaveHex, AttServer: bundle.AttServer,
 			AttToken: bundle.AttToken, Threshold: bundle.Threshold, Audience: bundle.Audience, Issuer: bundle.Issuer,
 		}
-		if oerr := s.existingKeyIsOwn(r.Context(), ref, p.Sub); oerr != nil {
+		if oerr := s.existingKeyIsOwn(r.Context(), ref, account); oerr != nil {
 			log.Printf("tenantkey: the key already at %s was not taken: %v", ref.Handle, oerr)
 			httpError(w, http.StatusConflict, oerr)
 			return
@@ -532,7 +537,12 @@ func (s *Server) handleTenantKeyRevault(w http.ResponseWriter, r *http.Request, 
 		httpError(w, http.StatusBadRequest, errors.New("grant, handle and constellation.endpoints are required"))
 		return
 	}
-	ownerRef := dataOwnerRef(p.Sub)
+	account, aerr := s.keyAccount(r.Context(), t.ID, p.Sub)
+	if aerr != nil {
+		httpError(w, http.StatusInternalServerError, aerr)
+		return
+	}
+	ownerRef := dataOwnerRef(account)
 	if !s.ownKeyHandle(req.Handle, ownerRef) {
 		httpError(w, http.StatusBadRequest, errKeyHandleNotOwn)
 		return
@@ -560,7 +570,7 @@ func (s *Server) handleTenantKeyRevault(w http.ResponseWriter, r *http.Request, 
 			MrenclaveHex: bundle.MrenclaveHex, AttServer: bundle.AttServer,
 			AttToken: bundle.AttToken, Threshold: bundle.Threshold, Audience: bundle.Audience, Issuer: bundle.Issuer,
 		}
-		if oerr := s.existingKeyIsOwn(r.Context(), ref, p.Sub); oerr != nil {
+		if oerr := s.existingKeyIsOwn(r.Context(), ref, account); oerr != nil {
 			log.Printf("tenantkey: the key already at %s was not taken: %v", ref.Handle, oerr)
 			httpError(w, http.StatusConflict, oerr)
 			return

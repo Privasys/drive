@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -68,17 +67,14 @@ func TestConfigureGrantOnlyWhenTheRuntimeStatesIt(t *testing.T) {
 
 // The runtime states the platform account subject, the same subject space
 // the bearer path verifies: configure matches no owner itself (the runtime
-// checked the role), and a subject Drive has retired is refused on the
-// header path exactly as on the bearer path.
+// checked the role). A subject a re-key retired is not refused here: see
+// TestRetiredOperatorKeepsTheOperatorRoutesOnly.
 func TestConfigureGrantSubjectIsTheBearerSubject(t *testing.T) {
 	_, s := newTestServer(t)
-	if _, err := s.Store.RekeySubjects(context.Background(), map[string]string{"owner-account": "owner-new"}); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv(configureGrantEnv, "1")
 	var got *Principal
 	h := s.configureAuth(func(w http.ResponseWriter, r *http.Request, p *Principal) { got = p })
-	for sub, want := range map[string]bool{"owner-new": true, "owner-account": false} {
+	for sub, want := range map[string]bool{"owner-new": true, "owner-account": true} {
 		got = nil
 		req := httptest.NewRequest(http.MethodPost, "/configure", nil)
 		req.Header.Set(configureGrantHeader, "role=owner; sub="+sub)

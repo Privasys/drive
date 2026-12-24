@@ -21,10 +21,37 @@ import (
 // at such a handle only when the vaults name that same person, at the
 // identity provider Drive trusts, as its owner.
 //
-// The subject compared is the one Drive verifies at sign-in. That is the
-// person's account subject while Drive signs in with the shared platform
-// client; if Drive moves to subjects of its own, the account subject must be
-// used here instead, or every set-up is refused.
+// The subject compared is the account the key is owned by: the tenant's
+// recorded owner_account (written once, by the re-key to Drive's own
+// subjects or at provisioning), else the subject Drive verifies at sign-in,
+// which is the account while Drive signs in with the shared platform client.
+// The signed-in subject only selects the tenant.
+
+// keyAccount is the account a personal tenant's key is owned by: its
+// recorded owner_account, else signedIn (see above).
+func (s *Server) keyAccount(ctx context.Context, tenantID, signedIn string) (string, error) {
+	acct, err := s.Store.OwnerAccountOf(ctx, tenantID)
+	if err != nil {
+		return "", fmt.Errorf("the key owner of the tenant could not be read: %w", err)
+	}
+	if acct != "" {
+		return acct, nil
+	}
+	if signedIn == "" {
+		return "", errors.New("no key owner")
+	}
+	return signedIn, nil
+}
+
+// tenantKeyAccount is keyAccount for the operator's sweep: the recorded
+// owner_account, else the tenant's sole owner.
+func (s *Server) tenantKeyAccount(ctx context.Context, tenantID string) (string, error) {
+	owner, err := s.Store.SoleOwnerOf(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	return s.keyAccount(ctx, tenantID, owner)
+}
 
 // dataOwnerRef is the owner segment of a person's key handles (the control
 // plane's derivation).

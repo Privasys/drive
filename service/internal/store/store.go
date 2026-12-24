@@ -260,6 +260,10 @@ func (s *Store) migrate(ctx context.Context) error {
 		`ALTER TABLE tenants ADD COLUMN mek_ref TEXT`,
 		`ALTER TABLE tenants ADD COLUMN bucket_cred TEXT`,
 		`ALTER TABLE tenants ADD COLUMN escrow_wrap TEXT`,
+		// The account a personal tenant's key is owned by at the vaults
+		// (rekey.go). Empty until written, once, by the re-key or at key
+		// provisioning; while empty the owner is the tenant's own subject.
+		`ALTER TABLE tenants ADD COLUMN owner_account TEXT DEFAULT ''`,
 		// Semantic index bookkeeping: '' (n/a for folders / predates the
 		// feature) | pending | processing | indexed | skipped | failed.
 		// no_index marks a file excluded at upload, or a folder whose

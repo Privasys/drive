@@ -290,7 +290,7 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 		}
 		// Taken only when the vaults name the tenant's own person as its
 		// owner: the tenant's sole owner, whose name its key is under.
-		owner, oerr := s.Store.SoleOwnerOf(ctx, item.TenantID)
+		owner, oerr := s.tenantKeyAccount(ctx, item.TenantID)
 		if oerr == nil && dataOwnerRef(owner) != ownerRefFromHandle(oldRef.Handle) {
 			oerr = errKeyNotOwn
 		}

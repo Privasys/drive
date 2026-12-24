@@ -59,7 +59,7 @@ func TestRekeySubjects(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	counts, err := srv.Store.RekeySubjects(ctx, map[string]string{"acct-1": "drive-sub-1"})
+	counts, err := srv.Store.RekeySubjects(ctx, map[string]string{"acct-1": "drive-sub-1", "acct-2": "drive-sub-2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,10 +79,10 @@ func TestRekeySubjects(t *testing.T) {
 		t.Fatalf("retired identifier: %d %s", code, b)
 	}
 	// A later re-key may not land anyone on a retired identifier.
-	if _, err := srv.Store.RekeySubjects(ctx, map[string]string{"acct-2": "acct-1"}); err == nil {
+	if _, err := srv.Store.RekeySubjects(ctx, map[string]string{"drive-sub-1": "drive-sub-3", "drive-sub-2": "acct-1"}); err == nil {
 		t.Fatal("a mapping onto a retired identifier was applied")
 	}
-	if got := tenantOf("acct-2"); got != other {
+	if got := tenantOf("drive-sub-2"); got != other {
 		t.Fatal("another holder's Drive moved")
 	}
 }

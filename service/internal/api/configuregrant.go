@@ -51,8 +51,15 @@ func parseConfigureGrant(v string) (role, sub string, ok bool) {
 // configureAuth authenticates the configure route: the runtime's statement
 // when the runtime states one, otherwise the bearer check (s.auth).
 func (s *Server) configureAuth(next func(http.ResponseWriter, *http.Request, *Principal)) http.Handler {
+	// The bearer fallback refuses a retired identifier (s.auth). The
+	// runtime's statement does not: it names the instance operator, whose
+	// account id a re-key to Drive's own subjects retires when they also
+	// hold a Drive. Every route here is an operator route (operatorAllowed,
+	// sweepAllowed, configureAllowed), and on this path the statement's sub
+	// is recorded as the actor only: it never selects or opens a tenant, so
+	// a retired operator can still configure and re-key but cannot reach
+	// their own old Drive.
 	fallback := s.auth(next)
-	next = s.refuseRetired(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v := r.Header.Get(configureGrantHeader)
 		if !runtimeStatesConfigureGrant() {
