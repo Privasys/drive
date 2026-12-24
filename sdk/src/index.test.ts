@@ -259,3 +259,40 @@ test("fundShareLink refuses any control plane but the platform's own", async () 
 test("linkRef is sha256 of the link id", async () => {
   assert.equal(await linkRef("abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 });
+
+test("fundShareLink never lets the platform token follow a redirect", async () => {
+  const sent: { url: string; redirect?: string }[] = [];
+  const fetcher: typeof fetch = async (input, init = {}) => {
+    const url = typeof input === "string" ? input : input.toString();
+    sent.push({ url, redirect: init.redirect });
+    if (url === "https://drive.example/v1/attributes/offer") {
+      return new Response(JSON.stringify({ paid: true, client_id: "privasys-drive" }), { status: 200 });
+    }
+    // What fetch does with redirect "error" on a 302: it fails, sending nothing on.
+    if (init.redirect === "error") throw new TypeError("redirect refused");
+    return new Response(null, { status: 302, headers: { Location: "https://api.developer.privasys.org/elsewhere" } });
+  };
+  const drive = PrivasysDrive.connect({ baseUrl: "https://drive.example", token: "drive-tok", fetch: fetcher });
+  const link = { id: "L1", secret: "s", mode: "restricted" as const, scope: ["read"], node_id: "n", paid_attributes: ["k"] };
+  await assert.rejects(drive.fundShareLink("T1", link, { platformToken: "platform-tok", controlPlane: "production" }));
+  const toPlatform = sent.filter((c) => c.url.startsWith("https://api.developer.privasys.org/"));
+  assert.equal(toPlatform.length, 1, "the token was sent again");
+  assert.equal(toPlatform[0].redirect, "error");
+  assert.equal(sent.filter((c) => c.url.startsWith("https://drive.example/") && c.url.includes("billing-grant")).length, 0, "Drive was told of a payment");
+});
+
+test("fundShareLink refuses a Drive that names another client, before the platform is called", async () => {
+  const calls: Recorded[] = [];
+  const drive = PrivasysDrive.connect({
+    baseUrl: "https://drive.example",
+    token: "drive-tok",
+    fetch: makeFakeFetch((r) => {
+      calls.push(r);
+      return new Response(JSON.stringify({ paid: true, client_id: "someone-else" }), { status: 200 });
+    }),
+  });
+  const link = { id: "L1", secret: "s", mode: "restricted" as const, scope: ["read"], node_id: "n", paid_attributes: ["k"] };
+  await assert.rejects(drive.fundShareLink("T1", link, { platformToken: "platform-tok", controlPlane: "production" }), /refused/);
+  assert.equal(calls.filter((c) => !c.url.startsWith("https://drive.example/")).length, 0, "the platform was called");
+  assert.ok(calls.every((c) => c.headers["authorization"] !== "Bearer platform-tok"));
+});

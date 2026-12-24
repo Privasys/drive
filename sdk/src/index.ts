@@ -87,6 +87,9 @@ export const CONTROL_PLANES = {
 
 export type ControlPlane = keyof typeof CONTROL_PLANES;
 
+/** The sign-in client Privasys Drive's visitors sign in with. */
+export const DRIVE_CLIENT_ID = "privasys-drive";
+
 export interface ShareLinkBilling {
   link_id: string;
   billing_state: ShareLinkBillingState;
@@ -374,6 +377,12 @@ export class PrivasysDrive {
   async fundShareLink(tenantId: string, link: ShareLink, opts: {
     platformToken: string;
     controlPlane: ControlPlane;
+    /**
+     * The sign-in client the payment must be made out to: the one Drive's
+     * visitors sign in with. A Drive that names any other is refused before
+     * the platform is called, so a payment cannot be pointed elsewhere.
+     */
+    expectedClientId?: string;
   }): Promise<ShareLinkBilling> {
     const base = (CONTROL_PLANES as Record<string, string>)[opts.controlPlane];
     if (!base || !Object.prototype.hasOwnProperty.call(CONTROL_PLANES, opts.controlPlane)) {
@@ -383,6 +392,10 @@ export class PrivasysDrive {
     if (paid.length === 0) throw new Error("this link has no paid attributes to fund");
     const offer = await this.req<{ paid: boolean; client_id?: string; reason?: string }>("GET", "/v1/attributes/offer");
     if (!offer.paid || !offer.client_id) throw new Error(`paid attributes are not available on this Drive (${offer.reason ?? "no client"})`);
+    const expected = opts.expectedClientId ?? DRIVE_CLIENT_ID;
+    if (offer.client_id !== expected) {
+      throw new Error(`this Drive asks for a payment made out to ${offer.client_id}, not ${expected}: refused`);
+    }
     const body: Record<string, unknown> = {
       client_id: offer.client_id,
       attributes: paid,
@@ -395,6 +408,8 @@ export class PrivasysDrive {
       method: "POST",
       headers: { Authorization: `Bearer ${opts.platformToken}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      // The token never follows a redirect, wherever it points.
+      redirect: "error",
     });
     if (!res.ok) throw await asError(res);
     const grant = (await res.json()) as { id: string };
