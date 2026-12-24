@@ -39,6 +39,9 @@ type fakeMarket struct {
 	appCalls    []string
 	appRevoked  []string
 	failRevokes int // the next n app revokes answer 503
+	// boundClient is the client the app is bound to ("drive-web" when empty);
+	// a grant for any other client is not the app's to read.
+	boundClient string
 }
 
 // fakeGrant is a minted grant as the platform keeps it.
@@ -147,7 +150,7 @@ func newFakeMarket(t *testing.T) *fakeMarket {
 		m.mu.Lock()
 		g := m.grants[r.PathValue("id")]
 		m.mu.Unlock()
-		if g == nil || g.ClientID != "drive-web" {
+		if g == nil || g.ClientID != m.bound() {
 			http.NotFound(w, r)
 			return
 		}
@@ -179,7 +182,7 @@ func newFakeMarket(t *testing.T) *fakeMarket {
 			return
 		}
 		g := m.grants[r.PathValue("id")]
-		if g == nil || g.ClientID != "drive-web" {
+		if g == nil || g.ClientID != m.bound() {
 			http.NotFound(w, r)
 			return
 		}
@@ -1045,3 +1048,10 @@ func TestLinkUsesAndSpendLimit(t *testing.T) {
 }
 
 func fakeGrantID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
+
+func (m *fakeMarket) bound() string {
+	if m.boundClient != "" {
+		return m.boundClient
+	}
+	return "drive-web"
+}

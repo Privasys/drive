@@ -405,3 +405,31 @@ func TestTheBearerMintIsDeprecatedAndNamesItsLink(t *testing.T) {
 		t.Fatalf("the bearer-minted grant was not withdrawn as Drive: %v", got)
 	}
 }
+
+// Grants, the visitors' sign-in and the binding name one client: with
+// oidc_client_id privasys-drive, a payment made out to privasys-drive is taken
+// and one made out to privasys-platform (the client Drive web signs in with
+// before the switch) is refused on client_id.
+func TestFundingNamesTheConfiguredClient(t *testing.T) {
+	ts, srv, market := billedServer(t)
+	cfg := *srv.CurrentConfig()
+	cfg.OIDCClientID = "privasys-drive"
+	srv.InstallConfig(&cfg)
+	market.mu.Lock()
+	market.boundClient = "privasys-drive"
+	market.mu.Unlock()
+	const owner = "user-1"
+	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
+	if code, b := doReq(t, sealedReq(t, "GET", ts.URL+"/v1/attributes/offer", owner, "", "")); code != 200 || !strings.Contains(string(b), `"client_id":"privasys-drive"`) {
+		t.Fatalf("offer: %d %s", code, b)
+	}
+	link := sealedLink(t, ts.URL, tenantID, nodeID, owner, `{"mode":"restricted","required_attributes":["document_valid"]}`)
+	id := link["id"].(string)
+	paid := []string{"privasys:document_valid"}
+	if code, b := fundLink(t, ts.URL, tenantID, id, owner, market.browserMint(id, "privasys-platform", paid, 0, 0)); code != http.StatusBadRequest {
+		t.Fatalf("a payment for privasys-platform: %d %s", code, b)
+	}
+	if code, b := fundLink(t, ts.URL, tenantID, id, owner, market.browserMint(id, "privasys-drive", paid, 0, 0)); code != 200 {
+		t.Fatalf("a payment for privasys-drive: %d %s", code, b)
+	}
+}
