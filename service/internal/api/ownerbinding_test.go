@@ -84,16 +84,17 @@ func TestOwnerBindingSetsUpAKeyAfterTheSwitch(t *testing.T) {
 		header map[string]any
 		claims map[string]any
 	}{
-		"another app":      {nil, withClaim(good, "aud", "privasys-owner-binding:app:0123456789abcdef0123456789abcdef")},
-		"a sign-in header": {map[string]any{"typ": "JWT"}, good},
-		"expired":          {nil, withClaim(good, "exp", time.Now().Add(-time.Minute).Unix())},
-		"someone else":     {nil, withClaim(good, "app_sub", "drive-10")},
-		"another purpose":  {nil, withClaim(good, "purpose", "privasys-owner-binding/v0")},
-		"with a sub":       {nil, withClaim(good, "sub", "drive-9")},
-		"with a typ claim": {nil, withClaim(good, "typ", "at+jwt")},
-		"a bad jti":        {nil, withClaim(good, "jti", "x")},
-		"no account":       {nil, withClaim(good, "account", nil)},
-		"another issuer":   {nil, withClaim(good, "iss", "https://elsewhere.example")},
+		"another app":         {nil, withClaim(good, "aud", "privasys-owner-binding:app:0123456789abcdef0123456789abcdef")},
+		"the control plane's": {nil, withClaim(good, "aud", "privasys-owner-binding:control-plane")},
+		"a sign-in header":    {map[string]any{"typ": "JWT"}, good},
+		"expired":             {nil, withClaim(good, "exp", time.Now().Add(-time.Minute).Unix())},
+		"someone else":        {nil, withClaim(good, "app_sub", "drive-10")},
+		"another purpose":     {nil, withClaim(good, "purpose", "privasys-owner-binding/v0")},
+		"with a sub":          {nil, withClaim(good, "sub", "drive-9")},
+		"with a typ claim":    {nil, withClaim(good, "typ", "at+jwt")},
+		"a bad jti":           {nil, withClaim(good, "jti", "x")},
+		"no account":          {nil, withClaim(good, "account", nil)},
+		"another issuer":      {nil, withClaim(good, "iss", "https://elsewhere.example")},
 	} {
 		if code, b := setUp(stmt(c.header, c.claims)); code < 400 {
 			t.Errorf("%s: %d %s, want refused", name, code, b)
