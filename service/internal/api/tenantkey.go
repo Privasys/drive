@@ -417,7 +417,7 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 	}
 	account, aerr := s.keyAccount(r.Context(), t.ID, p.Sub)
 	if aerr != nil {
-		httpError(w, http.StatusInternalServerError, aerr)
+		httpError(w, keyAccountStatus(aerr), aerr)
 		return
 	}
 	ownerRef := dataOwnerRef(account)
@@ -539,7 +539,7 @@ func (s *Server) handleTenantKeyRevault(w http.ResponseWriter, r *http.Request, 
 	}
 	account, aerr := s.keyAccount(r.Context(), t.ID, p.Sub)
 	if aerr != nil {
-		httpError(w, http.StatusInternalServerError, aerr)
+		httpError(w, keyAccountStatus(aerr), aerr)
 		return
 	}
 	ownerRef := dataOwnerRef(account)

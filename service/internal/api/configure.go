@@ -110,6 +110,8 @@ type configureRequest struct {
 	AcceptApprovalTokens *bool `json:"accept_approval_tokens"`
 	UIAudience          *string `json:"ui_audience"`
 	UIClientID          *string `json:"ui_client_id"`
+	// OwnSubjects: see config.Config.
+	OwnSubjects *bool `json:"own_subjects"`
 	// Semantic-index embedding backend (see config.Config). The
 	// dependency pin makes every embeddings call verify the fleet's
 	// attested identity before sending data.
@@ -169,6 +171,9 @@ func (req *configureRequest) overlay(cur *config.Config) *config.Config {
 	}
 	if req.UIClientID != nil {
 		cfg.UIClientID = *req.UIClientID
+	}
+	if req.OwnSubjects != nil {
+		cfg.OwnSubjects = *req.OwnSubjects
 	}
 	if req.UIAudience != nil {
 		cfg.UIAudience = *req.UIAudience

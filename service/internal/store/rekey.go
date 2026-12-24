@@ -160,6 +160,21 @@ func (s *Store) RekeySubjects(ctx context.Context, mapping map[string]string) (m
 		}
 	}
 
+	// Each personal tenant still without an owner account must have exactly
+	// one owner, or the account recorded for it would depend on the order
+	// the mapping is walked in.
+	var odd int
+	if err := s.DB.QueryRowContext(ctx, s.q(
+		`SELECT COUNT(*) FROM tenants t
+		 WHERE t.kind = ? AND (t.owner_account IS NULL OR t.owner_account = '')
+		 AND (SELECT COUNT(*) FROM members m WHERE m.tenant_id = t.id AND m.role = ?) <> 1`),
+		string(TenantUser), string(RoleOwner)).Scan(&odd); err != nil {
+		return nil, err
+	}
+	if odd > 0 {
+		return nil, fmt.Errorf("%d personal tenants do not have exactly one owner", odd)
+	}
+
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

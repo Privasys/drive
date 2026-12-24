@@ -115,6 +115,13 @@ type Config struct {
 	// carries the app's own subject instead, and every proof would be refused.
 	OIDCClientID string `json:"oidc_client_id,omitempty"`
 
+	// OwnSubjects is set in the switch window, when Drive signs people in
+	// with subjects of its own instead of the shared client's account id.
+	// From then on a personal key's owner is only ever the tenant's
+	// recorded owner_account: a tenant without one is refused, never owned
+	// by a Drive subject (keyowner.go). Mutable ops setting.
+	OwnSubjects bool `json:"own_subjects,omitempty"`
+
 	// UIOrigin is the one address people open Drive at, a direct name
 	// such as https://drive.privasys.org. When set, a page asked for on any
 	// other host (the platform hostname) is redirected there: sign-in is

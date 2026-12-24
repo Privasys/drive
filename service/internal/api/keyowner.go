@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -27,8 +28,14 @@ import (
 // which is the account while Drive signs in with the shared platform client.
 // The signed-in subject only selects the tenant.
 
+// errOwnerAccountMissing refuses a key operation for a tenant with no
+// recorded owner account once Drive is on its own subjects.
+var errOwnerAccountMissing = errors.New("owner_account_missing: this Drive has no recorded key owner yet; nothing was changed")
+
 // keyAccount is the account a personal tenant's key is owned by: its
-// recorded owner_account, else signedIn (see above).
+// recorded owner_account, else signedIn (see above). Once Drive is on its
+// own subjects (config own_subjects) there is no fallback: a signed-in
+// subject is then Drive's own, and a key is never owned by one.
 func (s *Server) keyAccount(ctx context.Context, tenantID, signedIn string) (string, error) {
 	acct, err := s.Store.OwnerAccountOf(ctx, tenantID)
 	if err != nil {
@@ -36,6 +43,9 @@ func (s *Server) keyAccount(ctx context.Context, tenantID, signedIn string) (str
 	}
 	if acct != "" {
 		return acct, nil
+	}
+	if cfg := s.CurrentConfig(); cfg != nil && cfg.OwnSubjects {
+		return "", errOwnerAccountMissing
 	}
 	if signedIn == "" {
 		return "", errors.New("no key owner")
@@ -150,4 +160,12 @@ func (s *Server) existingKeyIsOwn(ctx context.Context, ref vaultmek.Ref, sub str
 		return errKeyNotOwn
 	}
 	return nil
+}
+
+// keyAccountStatus is the status a keyAccount error answers with.
+func keyAccountStatus(err error) int {
+	if errors.Is(err, errOwnerAccountMissing) {
+		return http.StatusConflict
+	}
+	return http.StatusInternalServerError
 }

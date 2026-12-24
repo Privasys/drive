@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Privasys/drive/service/internal/config"
 	"github.com/Privasys/drive/service/internal/store"
 )
 
@@ -56,6 +57,17 @@ func TestRekeyMappingIsCompleteAndOneToOne(t *testing.T) {
 	}
 	if subs2, _ := srv.Store.ListSubjects(ctx); strings.Join(subs2, ",") != "acct-a,acct-b" {
 		t.Fatalf("a refused mapping changed something: %v", subs2)
+	}
+	// A personal tenant with two owners would get an arbitrary account.
+	if _, err := srv.Store.DB.ExecContext(ctx, `INSERT INTO members (tenant_id, user_sub, role) VALUES (?, ?, ?)`, tenantA, "acct-b", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store.RekeySubjects(ctx, map[string]string{"acct-a": "d-a", "acct-b": "d-b"}); err == nil ||
+		!strings.Contains(err.Error(), "exactly one owner") {
+		t.Fatalf("a tenant with two owners: %v", err)
+	}
+	if _, err := srv.Store.DB.ExecContext(ctx, `DELETE FROM members WHERE tenant_id = ? AND user_sub = ?`, tenantA, "acct-b"); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := srv.Store.RekeySubjects(ctx, map[string]string{"acct-a": "d-a", "acct-b": "d-b"}); err != nil {
 		t.Fatalf("a complete mapping: %v", err)
@@ -150,5 +162,45 @@ func TestRetiredOperatorKeepsTheOperatorRoutesOnly(t *testing.T) {
 	if code, b := doReq(t, bearerReq(t, "POST", base.URL+"/v1/me/tenant", "owner-account", "")); code != http.StatusUnauthorized ||
 		!strings.Contains(string(b), "identifier_retired") {
 		t.Fatalf("retired identifier as a bearer: %d %s", code, b)
+	}
+}
+
+// Once Drive is on its own subjects, a tenant with no recorded owner account
+// is refused rather than having its key owned by a Drive subject.
+func TestOwnSubjectsRefuseATenantWithoutAnOwnerAccount(t *testing.T) {
+	fake := newPlantedMEKs()
+	var srv *Server
+	ts := newFullServer(t, func(s *Server) { s.MEKs = fake; srv = s })
+	ctx := context.Background()
+	cfg := config.Config{}
+	if cur := srv.CurrentConfig(); cur != nil {
+		cfg = *cur
+	}
+	cfg.OwnSubjects = true
+	srv.InstallConfig(&cfg)
+
+	const driveAuth = "Bearer dev:drive-9:someone@example.org"
+	_, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant", driveAuth, "")
+	var tenant struct{ ID string }
+	_ = json.Unmarshal(body, &tenant)
+	for _, h := range []string{
+		"apps.privasys.org/" + testAppHex + "/data/" + dataOwnerRef("drive-9") + "/mek/v1",
+		user1Handle,
+	} {
+		resp, b := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", driveAuth, provisionBody(h))
+		if resp.StatusCode != http.StatusConflict || !strings.Contains(string(b), "owner_account_missing") {
+			t.Fatalf("%s: %d %s, want 409 owner_account_missing", h, resp.StatusCode, b)
+		}
+	}
+	if len(fake.keys) != 0 {
+		t.Fatalf("a key was created: %v", fake.keys)
+	}
+	// With the account recorded (as grant provisioning will), the key is the
+	// account's, at the account's handle.
+	if err := srv.Store.SetOwnerAccountOnce(ctx, tenant.ID, "user-1"); err != nil {
+		t.Fatal(err)
+	}
+	if resp, b := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", driveAuth, provisionBody(user1Handle)); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("with the account recorded: %d %s, want 201", resp.StatusCode, b)
 	}
 }
