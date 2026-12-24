@@ -93,7 +93,7 @@ func TestFormAnswer(t *testing.T) {
 	t.Cleanup(mgmt.Close)
 	srv.notifier = &notify.Client{BaseURL: mgmt.URL, HC: http.DefaultClient,
 		Headers: func(context.Context) (string, string, string, error) { return "i", "c", "e", nil }}
-	srv.InstallConfig(&config.Config{AppMessages: true})
+	srv.InstallConfig(&config.Config{})
 	srv.FormAnswers = oidc.NewJWKSVerifier(idp.URL, FormAnswerAudience(formTestAppID)).WithType(FormAnswerType)
 	next := func(typ string) pushed {
 		t.Helper()
@@ -209,10 +209,11 @@ func TestFormAnswer(t *testing.T) {
 		t.Fatalf("second answer: want 409, got %d", got)
 	}
 
-	// Off unless the instance turns app messages on.
-	srv.InstallConfig(&config.Config{})
-	if got := answer(token, "approve"); got != http.StatusNotFound {
-		t.Fatalf("app messages off: want 404, got %d", got)
+	// A saved config with app_messages off no longer turns the route off:
+	// the answer is still taken (here refused only as a replay).
+	srv.InstallConfig(&config.Config{AppMessages: false})
+	if got := answer(token, "approve"); got != http.StatusConflict {
+		t.Fatalf("app_messages off: want 409 (replay), got %d", got)
 	}
 }
 

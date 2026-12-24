@@ -100,8 +100,8 @@ type configureRequest struct {
 	OIDCClientID *string `json:"oidc_client_id"`
 	// UIOrigin is the address pages redirect to (see config.Config).
 	UIOrigin *string `json:"ui_origin"`
-	// AppMessages switches wallet notifications to the generic app
-	// message (see config.Config).
+	// AppMessages is accepted and ignored: share requests and decisions
+	// always go to the wallet as app forms and app messages now.
 	AppMessages *bool `json:"app_messages"`
 	// The user-bearer audience list, its log-only switch, and the web
 	// front's audience (see config.Config).
@@ -172,9 +172,6 @@ func (req *configureRequest) overlay(cur *config.Config) *config.Config {
 	}
 	if req.UIAudience != nil {
 		cfg.UIAudience = *req.UIAudience
-	}
-	if req.AppMessages != nil {
-		cfg.AppMessages = *req.AppMessages
 	}
 	if req.EmbeddingsBaseURL != nil {
 		cfg.EmbeddingsBaseURL = *req.EmbeddingsBaseURL

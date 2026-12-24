@@ -123,10 +123,9 @@ type Config struct {
 	// without a sign-in. Mutable ops setting.
 	UIOrigin string `json:"ui_origin,omitempty"`
 
-	// AppMessages sends share requests and decisions to the wallet as the
-	// platform's generic app message instead of Drive's own types. Only
-	// for an instance whose users all run a wallet that reads them.
-	// Mutable ops setting.
+	// AppMessages is no longer read: share requests and decisions always go
+	// to the wallet as app forms and app messages. Kept so a saved config
+	// that carries it still loads.
 	AppMessages bool `json:"app_messages,omitempty"`
 
 	// OIDCAudience is the comma-separated list of audiences a user bearer

@@ -14,8 +14,7 @@ import (
 	"github.com/Privasys/drive/service/internal/store"
 )
 
-// Wallet notifications use the platform's generic types once the instance
-// turns them on (config app_messages):
+// Wallet notifications use the platform's generic types:
 //   - a share request is an app form, which the sharer answers inside the
 //     wallet (formanswer.go receives the answer);
 //   - a decision is an app message of kind response, a link back in.
@@ -24,9 +23,6 @@ import (
 // components the wallet draws itself, so nothing Drive writes reaches Apple
 // or Google in the clear or speaks in the wallet's voice. Paths are on
 // Drive's own host, which the platform supplies, never Drive.
-//
-// Until then Drive sends its own share-request and share-decision types,
-// which older wallets need: they learn the requester's name only from those.
 const (
 	appMessage = "app-message"
 	appForm    = "app-form"
@@ -126,48 +122,19 @@ func responseMessage(lr *store.LinkRequest, status string) map[string]any {
 	return map[string]any{"kind": "response", "path": path}
 }
 
-func (s *Server) appMessages() bool {
-	cfg := s.CurrentConfig()
-	return cfg != nil && cfg.AppMessages
-}
-
-// notifyShareRequest asks the sharer to decide on requesterSub's request.
-func (s *Server) notifyShareRequest(ctx context.Context, g *grants.Grant, lr *store.LinkRequest, n *store.Node, requesterSub string, presented map[string]string) {
-	if s.appMessages() {
-		// Only the digest and the addressee are kept: the answer must
-		// commit to both, and the form itself carries the requester's
-		// attributes.
-		form := requestForm(lr, n.Name, presented)
-		if err := s.Store.SetLinkRequestForm(ctx, lr.TenantID, lr.ID, formDigest(form), g.CreatedBy); err != nil {
-			log.Printf("link request %s: record form: %v", lr.ID, err)
-			return
-		}
-		s.Notifier().Fire(g.CreatedBy, appForm, map[string]any{"kind": "request", "form": form})
+// notifyShareRequest asks the sharer to decide on the request, as an app
+// form. Only the digest and the addressee are kept: the answer must commit
+// to both, and the form itself carries the requester's attributes.
+func (s *Server) notifyShareRequest(ctx context.Context, g *grants.Grant, lr *store.LinkRequest, n *store.Node, presented map[string]string) {
+	form := requestForm(lr, n.Name, presented)
+	if err := s.Store.SetLinkRequestForm(ctx, lr.TenantID, lr.ID, formDigest(form), g.CreatedBy); err != nil {
+		log.Printf("link request %s: record form: %v", lr.ID, err)
 		return
 	}
-	s.Notifier().Fire(g.CreatedBy, "share-request", map[string]any{
-		"tenant_id":     g.TenantID,
-		"request_id":    lr.ID,
-		"node_id":       g.NodeID,
-		"node_name":     n.Name,
-		"requester_sub": requesterSub,
-		"attributes":    presented,
-		"scope":         scopeStrings(g.Scope),
-	})
+	s.Notifier().Fire(g.CreatedBy, appForm, map[string]any{"kind": "request", "form": form})
 }
 
 // notifyShareDecision tells the requester that the sharer decided.
-func (s *Server) notifyShareDecision(ctx context.Context, lr *store.LinkRequest, status string) {
-	if s.appMessages() {
-		s.Notifier().Fire(lr.RequesterSub, appMessage, responseMessage(lr, status))
-		return
-	}
-	nodeName := ""
-	if n, err := s.Store.GetNode(ctx, lr.TenantID, lr.NodeID); err == nil {
-		nodeName = n.Name
-	}
-	s.Notifier().Fire(lr.RequesterSub, "share-decision", map[string]any{
-		"tenant_id": lr.TenantID, "request_id": lr.ID,
-		"node_id": lr.NodeID, "node_name": nodeName, "status": status,
-	})
+func (s *Server) notifyShareDecision(lr *store.LinkRequest, status string) {
+	s.Notifier().Fire(lr.RequesterSub, appMessage, responseMessage(lr, status))
 }

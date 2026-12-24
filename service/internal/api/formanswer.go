@@ -35,7 +35,7 @@ type formAnswerRequest struct {
 }
 
 func (s *Server) handleFormAnswer(w http.ResponseWriter, r *http.Request) {
-	if !s.appMessages() || s.FormAnswers == nil {
+	if s.FormAnswers == nil {
 		httpError(w, http.StatusNotFound, errors.New("not found"))
 		return
 	}
@@ -114,7 +114,7 @@ func (s *Server) decideLinkRequest(ctx context.Context, lr *store.LinkRequest, d
 		if err := s.Store.DecideLinkRequest(ctx, cur.TenantID, cur.ID, "denied", "", by); err != nil {
 			return "", "", err
 		}
-		s.notifyShareDecision(ctx, cur, "denied")
+		s.notifyShareDecision(cur, "denied")
 		return "denied", "", nil
 	}
 	g, err := s.mintSubjectGrant(ctx, cur.TenantID, cur.NodeID, cur.RequesterSub, splitScopeStrings(cur.Scope), cur.LinkID)
@@ -124,7 +124,7 @@ func (s *Server) decideLinkRequest(ctx context.Context, lr *store.LinkRequest, d
 	if err := s.Store.DecideLinkRequest(ctx, cur.TenantID, cur.ID, "approved", g.ID, by); err != nil {
 		return "", "", err
 	}
-	s.notifyShareDecision(ctx, cur, "approved")
+	s.notifyShareDecision(cur, "approved")
 	return "approved", g.ID, nil
 }
 
@@ -137,7 +137,7 @@ func (s *Server) handleFormOpen(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	digest := strings.ToLower(r.URL.Query().Get("digest"))
 	notFound := func() { http.Error(w, "not found", http.StatusNotFound) }
-	if !s.appMessages() || id == "" || len(digest) != 64 {
+	if id == "" || len(digest) != 64 {
 		notFound()
 		return
 	}

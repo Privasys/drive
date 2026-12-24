@@ -1057,7 +1057,7 @@ func (s *Server) redeemLinkFor(ctx context.Context, p *Principal, g *grants.Gran
 		if err != nil {
 			return linkRedeemOutcome{}, err
 		}
-		s.notifyShareRequest(ctx, g, lr, n, p.Sub, presented)
+		s.notifyShareRequest(ctx, g, lr, n, presented)
 		return linkRedeemOutcome{Status: "pending", RequestID: lr.ID}, nil
 	default:
 		return linkRedeemOutcome{}, errors.New("unknown link mode")
