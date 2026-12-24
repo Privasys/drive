@@ -32,6 +32,28 @@ type fakeMarket struct {
 	revoked  []string
 	refuse   bool          // mint answers 400, as it does for an unfundable set
 	grantTTL time.Duration // expiry handed back on a mint (negative = already lapsed)
+
+	// What the app routes see: every grant minted, by id, and the calls
+	// made as the app.
+	grants      map[string]*fakeGrant
+	appCalls    []string
+	appRevoked  []string
+	failRevokes int // the next n app revokes answer 503
+}
+
+// fakeGrant is a minted grant as the platform keeps it.
+type fakeGrant struct {
+	mintCall
+	ID        string
+	ExpiresAt *time.Time
+	Revoked   bool
+}
+
+// testAppIdentity is the app identity billedServer presents.
+const testAppIdentity = "drive-app-identity"
+
+func testIdentity(context.Context) (string, string, string, error) {
+	return testAppIdentity, "challenge", "evidence", nil
 }
 
 type mintCall struct {
@@ -41,6 +63,7 @@ type mintCall struct {
 	Standing          bool     `json:"standing"`
 	MaxUses           int      `json:"max_uses"`
 	SpendLimitCredits int64    `json:"spend_limit_credits"`
+	LinkRef           string   `json:"link_ref"`
 }
 
 // marketCatalogue is the fixture catalogue: priced gov attributes, a free
@@ -108,10 +131,68 @@ func testReferential(t *testing.T) *attrref.Referential {
 
 func newFakeMarket(t *testing.T) *fakeMarket {
 	t.Helper()
-	m := &fakeMarket{grantTTL: time.Hour}
+	m := &fakeMarket{grantTTL: time.Hour, grants: map[string]*fakeGrant{}}
 	mux := http.NewServeMux()
+	asApp := func(r *http.Request) bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.appCalls = append(m.appCalls, r.Method+" "+r.URL.Path)
+		return r.Header.Get("X-Privasys-App-Identity") == testAppIdentity && r.Header.Get("Authorization") == ""
+	}
+	mux.HandleFunc("GET /api/v1/apps/me/attribute-billing-grants/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !asApp(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		m.mu.Lock()
+		g := m.grants[r.PathValue("id")]
+		m.mu.Unlock()
+		if g == nil || g.ClientID != "drive-web" {
+			http.NotFound(w, r)
+			return
+		}
+		lines, _ := m.price(g.Attributes)
+		out := map[string]any{"id": g.ID, "client_id": g.ClientID, "attributes": lines, "standing": g.Standing,
+			"expires_at": g.ExpiresAt, "active": !g.Revoked && (g.ExpiresAt == nil || g.ExpiresAt.After(time.Now())),
+			"link_ref": nil, "max_uses": nil, "spend_limit_credits": nil}
+		if g.LinkRef != "" {
+			out["link_ref"] = g.LinkRef
+		}
+		if g.MaxUses > 0 {
+			out["max_uses"] = g.MaxUses
+		}
+		if g.SpendLimitCredits > 0 {
+			out["spend_limit_credits"] = g.SpendLimitCredits
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("DELETE /api/v1/apps/me/attribute-billing-grants/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !asApp(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.failRevokes > 0 {
+			m.failRevokes--
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		g := m.grants[r.PathValue("id")]
+		if g == nil || g.ClientID != "drive-web" {
+			http.NotFound(w, r)
+			return
+		}
+		g.Revoked = true
+		m.appRevoked = append(m.appRevoked, g.ID)
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /api/v1/attributes", func(w http.ResponseWriter, r *http.Request) {
-		m.record(r)
+		if r.Header.Get("X-Privasys-App-Identity") != "" {
+			asApp(r)
+		} else {
+			m.record(r)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, marketCatalogue)
 	})
@@ -144,9 +225,18 @@ func newFakeMarket(t *testing.T) *fakeMarket {
 			return
 		}
 		lines, total := m.price(call.Attributes)
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", n)
+		exp := time.Now().UTC().Add(ttl)
+		fg := &fakeGrant{mintCall: call, ID: id}
+		if !call.Standing || ttl < 0 {
+			fg.ExpiresAt = &exp
+		}
+		m.mu.Lock()
+		m.grants[id] = fg
+		m.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"id":             fmt.Sprintf("grant-%d", n),
-			"expires_at":     time.Now().UTC().Add(ttl),
+			"id":             id,
+			"expires_at":     exp,
 			"quoted_credits": total,
 			"max_credits":    total,
 			"attributes":     lines,
@@ -231,6 +321,7 @@ func billedServer(t *testing.T) (*httptest.Server, *Server, *fakeMarket) {
 		MgmtBaseURL:  market.URL,
 		OIDCClientID: "drive-web",
 	})
+	srv.MarketIdentity = testIdentity
 	return ts, srv, market
 }
 
@@ -263,8 +354,8 @@ func previewLink(t *testing.T, url, linkID, secret string) (int, map[string]any)
 	return code, out
 }
 
-// The sharer's own token reaches the marketplace on both the catalogue
-// and the quote, and the quote prices the set they actually chose.
+// The catalogue and the quote are read as Drive itself: the caller's token
+// never reaches the marketplace, and the quote prices the set they chose.
 func TestAttributeCatalogueAndQuoteUseTheSharersToken(t *testing.T) {
 	ts, _, market := billedServer(t)
 	const owner = "user-1"
@@ -276,8 +367,11 @@ func TestAttributeCatalogueAndQuoteUseTheSharersToken(t *testing.T) {
 	if !strings.Contains(string(b), "privasys:document_valid") {
 		t.Fatalf("catalogue not passed through: %s", b)
 	}
-	if got := market.lastBearer(t); got != "dev:"+owner+":"+owner+"@privasys.org" {
-		t.Fatalf("catalogue carried %q, want the sharer's own token", got)
+	market.mu.Lock()
+	bearers, appCalls := len(market.bearers), len(market.appCalls)
+	market.mu.Unlock()
+	if bearers != 0 || appCalls == 0 {
+		t.Fatalf("catalogue: %d bearer calls, %d app calls; want only app calls", bearers, appCalls)
 	}
 
 	code, b = doReq(t, bearerReq(t, "POST", ts.URL+"/v1/attributes/quote", owner,
@@ -297,8 +391,11 @@ func TestAttributeCatalogueAndQuoteUseTheSharersToken(t *testing.T) {
 	if quote.TotalCredits != 40 || len(quote.Attributes) != 2 {
 		t.Fatalf("quote unexpected: %s", b)
 	}
-	if got := market.lastBearer(t); got != "dev:"+owner+":"+owner+"@privasys.org" {
-		t.Fatalf("quote carried %q, want the sharer's own token", got)
+	market.mu.Lock()
+	bearers = len(market.bearers)
+	market.mu.Unlock()
+	if bearers != 0 {
+		t.Fatalf("quote sent %d bearer calls, want none", bearers)
 	}
 }
 
@@ -352,7 +449,7 @@ func TestShareLinkMintsABillingGrantForThePricedAttributes(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("preview: %d %v", code, preview)
 	}
-	if preview["billing_grant"] != "grant-1" || preview["billing_state"] != billingFunded {
+	if preview["billing_grant"] != fakeGrantID(1) || preview["billing_state"] != billingFunded {
 		t.Fatalf("preview did not carry the grant: %v", preview)
 	}
 	if fmt.Sprint(preview["required_attributes"]) != "[privasys:document_valid name]" {
@@ -429,7 +526,7 @@ func TestRearmMintsAGrantForTheNextRecipient(t *testing.T) {
 		t.Fatalf("re-arm minted %d grants in total, want 2", mints)
 	}
 	_, preview := previewLink(t, ts.URL, link["id"].(string), link["secret"].(string))
-	if preview["billing_grant"] != "grant-2" {
+	if preview["billing_grant"] != fakeGrantID(2) {
 		t.Fatalf("preview still serves the spent grant: %v", preview)
 	}
 
@@ -599,9 +696,9 @@ func TestGovernmentRequirementSurvivesTheVisitorsOwnSignIn(t *testing.T) {
 	}
 }
 
-// A sharer with no account to charge cannot require a paid disclosure, and
-// must be told so rather than handed a link that asks a visitor to type
-// their date of birth into a box.
+// A sharer whose payment is not authorised yet gets a link that refuses every
+// visitor until it is funded, never one that asks a visitor to type their
+// date of birth into a box.
 func TestGovernmentAttributeRefusedWhenNobodyCanBeBilled(t *testing.T) {
 	ts, _, _ := billedServer(t)
 	const owner = "user-1"
@@ -620,12 +717,19 @@ func TestGovernmentAttributeRefusedWhenNobodyCanBeBilled(t *testing.T) {
 		return doReq(t, req)
 	}
 
+	// The link is made, unfunded, for the sharer's browser to fund; until
+	// then every visitor is refused, rather than asked to type the value.
 	code, b := sealed(`{"mode":"restricted","scope":["read"],"required_attributes":["birthdate_id"]}`)
-	if code != http.StatusBadRequest {
-		t.Fatalf("unbuyable government requirement: want 400, got %d %s", code, b)
+	if code != 201 || !strings.Contains(string(b), billingAwaiting) {
+		t.Fatalf("paid requirement from a sealed sharer: %d %s, want 201 awaiting_funding", code, b)
 	}
-	if !strings.Contains(string(b), "birthdate_id") {
-		t.Fatalf("refusal did not name the attribute: %d %s", code, b)
+	var unfunded map[string]any
+	_ = json.Unmarshal(b, &unfunded)
+	for _, who := range []string{"user-2", owner} {
+		if code, b := doReq(t, bearerReq(t, "POST", fmt.Sprintf("%s/v1/links/%s/redeem", ts.URL, unfunded["id"]), who,
+			`{"secret":"`+unfunded["secret"].(string)+`","attributes":{"birthdate_id":"2000-01-01"}}`)); code != http.StatusConflict || !strings.Contains(string(b), "unfunded") {
+			t.Fatalf("visitor %s of an unfunded link: %d %s, want 409 unfunded", who, code, b)
+		}
 	}
 	// The free reading of the same field is still offerable.
 	code, b = sealed(`{"mode":"restricted","scope":["read"],"required_attributes":["birthdate"]}`)
@@ -825,7 +929,7 @@ func TestPublicLinkPreviewTakesTheKeyNotTheSecret(t *testing.T) {
 		return code, out
 	}
 	code, out := post(link["id"].(string), linkPreviewKey(raw))
-	if code != 200 || out["billing_grant"] != "grant-1" || fmt.Sprint(out["required_attributes"]) != "[privasys:document_valid name]" {
+	if code != 200 || out["billing_grant"] != fakeGrantID(1) || fmt.Sprint(out["required_attributes"]) != "[privasys:document_valid name]" {
 		t.Fatalf("preview: %d %v", code, out)
 	}
 	for _, k := range []string{"node", "tenant_id", "owner_name", "secret"} {
@@ -933,9 +1037,11 @@ func TestLinkUsesAndSpendLimit(t *testing.T) {
 		t.Fatalf("revoke: %d %s", code, b)
 	}
 	market.mu.Lock()
-	revoked := append([]string(nil), market.revoked...)
+	revoked := append([]string(nil), market.appRevoked...)
 	market.mu.Unlock()
-	if len(revoked) != 1 || revoked[0] != many["billing_grant"] && revoked[0] != "grant-2" {
+	if len(revoked) != 1 || revoked[0] != fakeGrantID(2) {
 		t.Fatalf("revoked grants = %v", revoked)
 	}
 }
+
+func fakeGrantID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }

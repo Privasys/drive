@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Privasys/drive/service/internal/attrbilling"
 	"github.com/Privasys/drive/service/internal/attrref"
 	"github.com/Privasys/drive/service/internal/crypto"
@@ -221,18 +223,20 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request, p *Pri
 	if mode == linkModeRestricted {
 		meta.Attrs = req.RequiredAttributes
 	}
-	// Fund the disclosure before the link exists: a link whose attributes
-	// look required but cannot be proven is worse than no link at all.
+	// A link is funded after it exists, by a payment made out to its id
+	// (linkfunding.go), so Drive alone makes link ids.
 	if req.Billing != nil {
-		// Held until the link is stored, so two links cannot both take the
-		// same payment authorisation.
-		s.linkFundMu.Lock()
-		defer s.linkFundMu.Unlock()
+		httpError(w, http.StatusBadRequest, errFundAfterCreate)
+		return
 	}
-	state, err := s.armLinkBilling(r.Context(), p, &meta, req.Billing)
+	linkID := uuid.NewString()
+	state, deprecated, err := s.armLinkBilling(r.Context(), p, &meta, linkID)
 	if err != nil {
 		writeMarketError(w, err)
 		return
+	}
+	if deprecated {
+		w.Header().Set("Deprecation", "true")
 	}
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {
@@ -240,7 +244,11 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request, p *Pri
 		return
 	}
 
+	// Held before the link is written: if the write fails, the sweep
+	// withdraws the grant once the grace is over.
+	s.holdFunding(r.Context(), tenantID, linkID, meta.BillingGrant)
 	g := &grants.Grant{
+		ID:        linkID,
 		TenantID:  tenantID,
 		NodeID:    nodeID,
 		Subject:   grants.SubjectLink,
@@ -298,56 +306,58 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request, p *Pri
 // asked for a government-backed attribute on an instance that cannot buy
 // one: storing it would leave a requirement any typed value satisfies,
 // which is the opposite of what they asked for.
-func (s *Server) armLinkBilling(ctx context.Context, p *Principal, meta *linkMeta, funding *linkFunding) (string, error) {
+func (s *Server) armLinkBilling(ctx context.Context, p *Principal, meta *linkMeta, linkID string) (state string, deprecated bool, err error) {
 	meta.PaidAttrs, meta.ProvenAttrs = nil, nil
 	meta.BillingGrant, meta.BillingExpires, meta.BillingCredits = "", "", 0
 	if len(meta.Attrs) == 0 {
-		return "", nil
+		return "", false, nil
 	}
 	m := s.marketClient()
-	if funding != nil {
-		if m == nil {
-			return "", errNoMarket
+	if m == nil {
+		if err := s.refuseUnbuyableAssurance(ctx, meta.Attrs, false); err != nil {
+			return "", false, err
 		}
-		return s.fundLink(ctx, meta, funding)
+		return billingUnavailable, false, nil
 	}
-	if m == nil || p.Bearer == "" {
-		if err := s.refuseUnbuyableAssurance(ctx, meta.Attrs, m != nil); err != nil {
-			return "", err
-		}
-		return billingUnavailable, nil
+	if s.AttrRef == nil {
+		return "", false, errNoReferential
 	}
 	ref, err := s.AttrRef.Load(ctx)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if !needsMarketplace(ref, meta.Attrs) {
-		return billingFree, nil
+		return billingFree, false, nil
 	}
-	catalogue, err := m.Catalogue(ctx, p.Bearer)
+	catalogue, err := m.AppCatalogue(ctx)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	// Store the catalogue's spelling from here on: the reservation the
 	// recipient's sign-in triggers resolves attributes by namespace, so a
 	// share funded under a bare name would be refused at the till.
 	attrs, paid, proven, err := canonicaliseAttributes(ref, catalogue, meta.Attrs)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	meta.Attrs, meta.ProvenAttrs = attrs, proven
 	if len(paid) == 0 {
-		return billingFree, nil
-	}
-	g, err := s.mintLinkBillingGrant(ctx, p, meta, paid)
-	if err != nil {
-		return "", err
+		return billingFree, false, nil
 	}
 	meta.PaidAttrs = paid
+	// The sharer's browser funds it next (linkfunding.go). Until then the
+	// link refuses its visitors.
+	if p.Bearer == "" {
+		return billingAwaiting, false, nil
+	}
+	g, err := s.mintLinkBillingGrant(ctx, p, meta, paid, linkID)
+	if err != nil {
+		return "", false, err
+	}
 	meta.BillingGrant = g.ID
 	meta.BillingExpires = grantExpiry(g)
 	meta.BillingCredits = g.QuotedCredits
-	return billingFunded, nil
+	return billingFunded, true, nil
 }
 
 // needsMarketplace reports whether any chosen attribute could be sold or
@@ -460,7 +470,7 @@ func (m *linkMeta) billingStateOf(now time.Time) string {
 		return ""
 	}
 	if m.BillingGrant == "" {
-		return billingUnavailable
+		return billingAwaiting
 	}
 	if m.BillingStanding && m.BillingExpires == "" {
 		return billingFunded
@@ -804,7 +814,10 @@ func (s *Server) handleRearmLinkBilling(w http.ResponseWriter, r *http.Request, 
 		httpError(w, http.StatusBadRequest, errors.New("this link requires no paid attributes"))
 		return
 	}
+	// The grant id, as {"grant_id"} or, from an older client, inside
+	// {"billing"}: only the id is read; the rest Drive reads at the platform.
 	var req struct {
+		GrantID string       `json:"grant_id"`
 		Billing *linkFunding `json:"billing"`
 	}
 	if err := readJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
@@ -828,17 +841,20 @@ func (s *Server) handleRearmLinkBilling(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	prior := meta.BillingGrant
-	if req.Billing != nil {
-		if s.marketClient() == nil {
-			writeMarketError(w, errNoMarket)
-			return
-		}
-		if err := s.renewFunding(r.Context(), &meta, req.Billing); err != nil {
+	if req.Billing != nil && req.GrantID == "" {
+		req.GrantID = req.Billing.GrantID
+	}
+	if req.GrantID != "" {
+		if err := s.verifyFunding(r.Context(), g.ID, &meta, &linkFunding{GrantID: req.GrantID}); err != nil {
 			writeMarketError(w, err)
 			return
 		}
+	} else if p.Bearer == "" {
+		writeMarketError(w, badChoice("grant_id is required: the payment authorisation made out to this link"))
+		return
 	} else {
-		grant, err := s.mintLinkBillingGrant(r.Context(), p, &meta, meta.PaidAttrs)
+		w.Header().Set("Deprecation", "true")
+		grant, err := s.mintLinkBillingGrant(r.Context(), p, &meta, meta.PaidAttrs, g.ID)
 		if err != nil {
 			writeMarketError(w, err)
 			return
@@ -850,6 +866,9 @@ func (s *Server) handleRearmLinkBilling(w http.ResponseWriter, r *http.Request, 
 	if prior != "" {
 		meta.PriorGrants = append(meta.PriorGrants, prior)
 	}
+	// The new grant is held; the one it replaces is withdrawn by the sweep
+	// once the link no longer carries it.
+	s.holdFunding(r.Context(), tenantID, g.ID, meta.BillingGrant)
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err)
@@ -1023,6 +1042,11 @@ func (s *Server) redeemLinkFor(ctx context.Context, p *Principal, g *grants.Gran
 		}
 		return linkRedeemOutcome{Status: "granted"}, nil
 	case linkModeRestricted:
+		// Paid attributes nobody funded cannot be proven: refused for every
+		// visitor, the owner's own previews included.
+		if len(meta.PaidAttrs) > 0 && meta.billingStateOf(time.Now().UTC()) != billingFunded {
+			return linkRedeemOutcome{}, &linkMarketError{errLinkUnfunded}
+		}
 		// Every required attribute must be presented, else no request is
 		// filed: a half-empty request would push an undecidable card at
 		// the owner. The caller is told what is missing.

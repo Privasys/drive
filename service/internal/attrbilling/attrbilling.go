@@ -13,7 +13,10 @@ package attrbilling
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -75,7 +78,13 @@ type Grant struct {
 type Client struct {
 	BaseURL string
 	HC      *http.Client
+	// Identity authenticates the calls Drive makes as itself (the App*
+	// methods): its attested app identity, never a person's token.
+	Identity IdentityHeaders
 }
+
+// IdentityHeaders returns the app-identity header triple for one call.
+type IdentityHeaders func(ctx context.Context) (identityB64, challengeB64, evidenceB64 string, err error)
 
 // New returns a client, or nil when no control-plane base URL is
 // configured (off-platform: there is no marketplace to ask, and
@@ -151,6 +160,9 @@ func (c *Client) Mint(ctx context.Context, bearer, clientID string, keys []strin
 type StandingTerms struct {
 	MaxUses           int
 	SpendLimitCredits int64
+	// LinkRef binds the grant to one share link (LinkRef below), so the
+	// app it is bound to can tell which link it pays for.
+	LinkRef string
 }
 
 // MintStanding issues a standing grant against the bearer's own account: one
@@ -171,6 +183,9 @@ func (c *Client) MintStanding(ctx context.Context, bearer, clientID string, keys
 	if terms.SpendLimitCredits > 0 {
 		body["spend_limit_credits"] = terms.SpendLimitCredits
 	}
+	if terms.LinkRef != "" {
+		body["link_ref"] = terms.LinkRef
+	}
 	if err := c.do(ctx, http.MethodPost, "/api/v1/attribute-billing-grants", bearer, body, &out); err != nil {
 		return nil, err
 	}
@@ -183,6 +198,30 @@ func (c *Client) Revoke(ctx context.Context, bearer, grantID string) error {
 }
 
 func (c *Client) do(ctx context.Context, method, path, bearer string, body, out any) error {
+	return c.send(ctx, method, path, func(req *http.Request) error {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		return nil
+	}, body, out)
+}
+
+// doApp is do, authenticated as Drive's attested app identity.
+func (c *Client) doApp(ctx context.Context, method, path string, body, out any) error {
+	if c.Identity == nil {
+		return ErrNoAppIdentity
+	}
+	return c.send(ctx, method, path, func(req *http.Request) error {
+		id, ch, ev, err := c.Identity(ctx)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("X-Privasys-App-Identity", id)
+		req.Header.Set("X-Privasys-App-Challenge", ch)
+		req.Header.Set("X-Privasys-App-Evidence", ev)
+		return nil
+	}, body, out)
+}
+
+func (c *Client) send(ctx context.Context, method, path string, auth func(*http.Request) error, body, out any) error {
 	var rdr io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -195,7 +234,9 @@ func (c *Client) do(ctx context.Context, method, path, bearer string, body, out 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
+	if err := auth(req); err != nil {
+		return err
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -215,4 +256,71 @@ func (c *Client) do(ctx context.Context, method, path, bearer string, body, out 
 		return nil
 	}
 	return json.Unmarshal(raw, out)
+}
+
+// ErrNoAppIdentity: the calls Drive makes as itself need its attested app
+// identity, which exists only on the platform.
+var ErrNoAppIdentity = errors.New("attribute marketplace: no app identity to call as")
+
+// LinkRef is the reference a billing grant carries for the share link it
+// pays for: a digest of the link id, so the platform never holds a working
+// link id.
+func LinkRef(linkID string) string {
+	h := sha256.Sum256([]byte(linkID))
+	return "sha256:" + hex.EncodeToString(h[:])
+}
+
+// AppGrant is a billing grant as the app it is bound to reads it.
+type AppGrant struct {
+	ID                string     `json:"id"`
+	ClientID          string     `json:"client_id"`
+	LinkRef           *string    `json:"link_ref"`
+	Attributes        []Line     `json:"attributes"`
+	Standing          bool       `json:"standing"`
+	MaxUses           *int       `json:"max_uses"`
+	SpendLimitCredits *int64     `json:"spend_limit_credits"`
+	MaxCredits        *int64     `json:"max_credits"`
+	ExpiresAt         *time.Time `json:"expires_at"`
+	RevokedAt         *time.Time `json:"revoked_at"`
+	Active            bool       `json:"active"`
+}
+
+// ErrGrantNotFound: no billing grant with that id is bound to this app.
+var ErrGrantNotFound = errors.New("attribute marketplace: no such billing grant for this app")
+
+// AppGrant reads a billing grant bound to this app, as the app.
+func (c *Client) AppGrant(ctx context.Context, grantID string) (*AppGrant, error) {
+	var out AppGrant
+	err := c.doApp(ctx, http.MethodGet, "/api/v1/apps/me/attribute-billing-grants/"+url.PathEscape(grantID), nil, &out)
+	var se *StatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound {
+		return nil, ErrGrantNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AppRevoke withdraws a billing grant bound to this app, as the app. It only
+// ever stops payments: the app can neither mint nor widen a grant. Revoking
+// one already revoked succeeds.
+func (c *Client) AppRevoke(ctx context.Context, grantID string) error {
+	err := c.doApp(ctx, http.MethodDelete, "/api/v1/apps/me/attribute-billing-grants/"+url.PathEscape(grantID), nil, nil)
+	var se *StatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound {
+		return ErrGrantNotFound
+	}
+	return err
+}
+
+// AppCatalogue lists the priced attributes, as the app (public price data).
+func (c *Client) AppCatalogue(ctx context.Context) ([]Attribute, error) {
+	var out struct {
+		Attributes []Attribute `json:"attributes"`
+	}
+	if err := c.doApp(ctx, http.MethodGet, "/api/v1/attributes", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Attributes, nil
 }

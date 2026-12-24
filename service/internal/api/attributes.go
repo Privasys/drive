@@ -16,6 +16,7 @@ import (
 	"github.com/Privasys/drive/service/internal/attrref"
 	"github.com/Privasys/drive/service/internal/disclosure"
 	"github.com/Privasys/drive/service/internal/oidc"
+	"github.com/Privasys/drive/service/internal/vaultmek"
 )
 
 // The attribute marketplace, seen from the sharer's side.
@@ -44,7 +45,23 @@ func (s *Server) marketClient() *attrbilling.Client {
 	if s.market == nil || s.market.BaseURL != strings.TrimRight(cfg.MgmtBaseURL, "/") {
 		s.market = attrbilling.New(cfg.MgmtBaseURL)
 	}
+	if s.market.Identity == nil {
+		s.market.Identity = s.marketIdentity()
+	}
 	return s.market
+}
+
+// marketIdentity authenticates the calls Drive makes to the marketplace as
+// itself (catalogue, reading and withdrawing the grants bound to it): the
+// manager-minted app identity, or MarketIdentity where a test sets one.
+func (s *Server) marketIdentity() attrbilling.IdentityHeaders {
+	if s.MarketIdentity != nil {
+		return s.MarketIdentity
+	}
+	if v, ok := s.MEKs.(*vaultmek.Client); ok && v != nil {
+		return v.AppIdentityHeaders
+	}
+	return nil
 }
 
 var errNoMarket = errors.New("attribute billing is not configured on this instance (needs mgmt_base_url and oidc_client_id)")
@@ -58,12 +75,13 @@ var errNoPayer = errors.New("requiring paid attributes needs a platform bearer t
 // live from the platform rather than mirrored here, so an attribute
 // published by a new provider is offerable without a Drive release.
 func (s *Server) handleAttributeCatalogue(w http.ResponseWriter, r *http.Request, p *Principal) {
-	m, err := s.marketFor(p)
-	if err != nil {
-		writeMarketError(w, err)
+	m := s.marketClient()
+	if m == nil {
+		writeMarketError(w, errNoMarket)
 		return
 	}
-	attrs, err := m.Catalogue(r.Context(), p.Bearer)
+	// Public price data, read as Drive itself: no caller token is needed.
+	attrs, err := m.AppCatalogue(r.Context())
 	if err != nil {
 		writeMarketError(w, err)
 		return
@@ -75,9 +93,9 @@ func (s *Server) handleAttributeCatalogue(w http.ResponseWriter, r *http.Request
 // before the share exists. The figure comes from the same resolution the
 // reservation will use, so what the sharer is shown is what they pay.
 func (s *Server) handleAttributeQuote(w http.ResponseWriter, r *http.Request, p *Principal) {
-	m, err := s.marketFor(p)
-	if err != nil {
-		writeMarketError(w, err)
+	m := s.marketClient()
+	if m == nil {
+		writeMarketError(w, errNoMarket)
 		return
 	}
 	var req struct {
@@ -87,10 +105,21 @@ func (s *Server) handleAttributeQuote(w http.ResponseWriter, r *http.Request, p 
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
-	q, err := m.Quote(r.Context(), p.Bearer, req.Attributes)
+	// Priced from the catalogue Drive reads as itself, by the same keys the
+	// grant will cover.
+	catalogue, err := m.AppCatalogue(r.Context())
 	if err != nil {
 		writeMarketError(w, err)
 		return
+	}
+	q := attrbilling.Quote{Attributes: []attrbilling.Line{}}
+	for _, k := range req.Attributes {
+		for _, a := range catalogue {
+			if a.Key == k && a.Paid() {
+				q.Attributes = append(q.Attributes, attrbilling.Line{Key: a.Key, Namespace: a.Namespace, Assurance: a.Assurance, PriceCredits: a.PriceCredits})
+				q.TotalCredits += a.PriceCredits
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, q)
 }
@@ -188,8 +217,12 @@ func writeMarketError(w http.ResponseWriter, err error) {
 		http.Error(w, se.Body, se.Status)
 		return
 	}
-	if errors.Is(err, errGrantTaken) {
+	if errors.Is(err, errGrantTaken) || errors.Is(err, errLinkUnfunded) {
 		httpError(w, http.StatusConflict, err)
+		return
+	}
+	if errors.Is(err, errFundingRefused) || errors.Is(err, errFundAfterCreate) {
+		httpError(w, http.StatusBadRequest, err)
 		return
 	}
 	var ce *choiceError
@@ -392,7 +425,14 @@ func attributeClaim(id *oidc.Identity, claim string) string {
 // every visitor of the link (one, for a one-off link) up to its spend
 // limit, counted by the platform only when a disclosure happens. It marks
 // meta as funded by it.
-func (s *Server) mintLinkBillingGrant(ctx context.Context, p *Principal, meta *linkMeta, paid []string) (*attrbilling.Grant, error) {
+//
+// Deprecated: Drive receives the caller's platform token for this, which it
+// must not once it signs people in with its own client. It stays, unwidened,
+// for callers of @privasys/drive-sdk before 0.3.0, and goes in the first
+// build after 0.3.0 is published, and in any case before own_subjects is set.
+// The grant names its link (link_ref), so Drive can withdraw it as itself.
+func (s *Server) mintLinkBillingGrant(ctx context.Context, p *Principal, meta *linkMeta, paid []string, linkID string) (*attrbilling.Grant, error) {
+	log.Printf("links: deprecated bearer mint for link %.8s", linkID)
 	m, err := s.marketFor(p)
 	if err != nil {
 		return nil, err
@@ -401,6 +441,7 @@ func (s *Server) mintLinkBillingGrant(ctx context.Context, p *Principal, meta *l
 	if meta.OneOff {
 		terms = attrbilling.StandingTerms{MaxUses: 1}
 	}
+	terms.LinkRef = attrbilling.LinkRef(linkID)
 	g, err := m.MintStanding(ctx, p.Bearer, s.CurrentConfig().OIDCClientID, paid, terms)
 	if err != nil {
 		return nil, err

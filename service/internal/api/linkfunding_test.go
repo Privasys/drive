@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,109 +9,143 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/Privasys/drive/service/internal/attrbilling"
 	"github.com/Privasys/drive/service/internal/config"
 	"github.com/Privasys/drive/service/internal/disclosure"
 )
 
-const (
-	testGrant  = "7d4b2f10-3c1e-4a56-9b7d-0e1f2a3b4c5d"
-	testGrant2 = "8e5c3a21-4d2f-4b67-8c8e-1f2a3b4c5d6e"
-)
-
-// funding is what the web UI sends: the platform's answer to the payment
-// the sharer authorised there.
-func funding(grant string, lines ...string) string {
-	out := make([]string, 0, len(lines))
-	for _, l := range lines {
-		key, price, _ := strings.Cut(l, "=")
-		out = append(out, fmt.Sprintf(`{"key":%q,"assurance":"gov_verified","price_credits":%s}`, key, price))
-	}
-	return fmt.Sprintf(`{"grant_id":%q,"attributes":[%s]}`, grant, strings.Join(out, ","))
+// browserMint stands in for the sharer's browser authorising the payment at
+// the platform for one link: a standing grant bound to client and to linkID.
+func (m *fakeMarket) browserMint(linkID, client string, attrs []string, maxUses int, limit int64) string {
+	id := uuid.NewString()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.grants[id] = &fakeGrant{ID: id, mintCall: mintCall{ClientID: client, Attributes: attrs, Standing: true,
+		MaxUses: maxUses, SpendLimitCredits: limit, LinkRef: attrbilling.LinkRef(linkID)}}
+	return id
 }
 
-// The web UI's sharer, on a sealed session that carries no token, pays with
-// an authorisation their browser got from the platform. Drive itself never
-// calls the platform for it.
-func TestSealedSharerPaysWithTheirOwnAuthorisation(t *testing.T) {
+func (m *fakeMarket) revokedByApp() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.appRevoked...)
+}
+
+// sealedLink creates a link on a sealed session (no token), unfunded.
+func sealedLink(t *testing.T, url, tenantID, nodeID, owner, body string) map[string]any {
+	t.Helper()
+	code, b := doReq(t, sealedReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", url, tenantID, nodeID), owner, "", body))
+	if code != 201 {
+		t.Fatalf("create link: %d %s", code, b)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+// fundLink sends a link the payment made out to it.
+func fundLink(t *testing.T, url, tenantID, linkID, owner, grantID string) (int, string) {
+	t.Helper()
+	code, b := doReq(t, sealedReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/links/%s/billing-grant", url, tenantID, linkID),
+		owner, "", fmt.Sprintf(`{"grant_id":%q}`, grantID)))
+	return code, string(b)
+}
+
+// fundedSealedLink is a link a sealed sharer created and then funded.
+func fundedSealedLink(t *testing.T, url string, market *fakeMarket, tenantID, nodeID, owner, body string, paid ...string) map[string]any {
+	t.Helper()
+	link := sealedLink(t, url, tenantID, nodeID, owner, body)
+	grant := market.browserMint(link["id"].(string), "drive-web", paid, 0, 0)
+	if code, b := fundLink(t, url, tenantID, link["id"].(string), owner, grant); code != 200 {
+		t.Fatalf("fund: %d %s", code, b)
+	}
+	link["billing_grant"] = grant
+	return link
+}
+
+// A sealed sharer's link is created unfunded and refuses visitors; their
+// browser pays for it at the platform, made out to the link, and Drive takes
+// the payment only after reading it there as itself.
+func TestSealedSharerFundsTheLinkAfterCreatingIt(t *testing.T) {
 	ts, srv, market := billedServer(t)
 	const owner = "user-1"
 	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
-	path := fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenantID, nodeID)
-	post := func(attrs, uses, billing string) (int, map[string]any, string) {
-		t.Helper()
-		body := fmt.Sprintf(`{"mode":"restricted","uses":%q,"required_attributes":%s`, uses, attrs)
-		if billing != "" {
-			body += `,"billing":` + billing
-		}
-		code, b := doReq(t, sealedReq(t, "POST", path, owner, "", body+"}"))
-		var out map[string]any
-		_ = json.Unmarshal(b, &out)
-		return code, out, string(b)
-	}
 
-	// What the dialog asks first: the client the payment is bound to.
 	code, b := doReq(t, sealedReq(t, "GET", ts.URL+"/v1/attributes/offer", owner, "", ""))
 	if code != 200 || !strings.Contains(string(b), `"paid":true`) || !strings.Contains(string(b), `"client_id":"drive-web"`) {
 		t.Fatalf("offer: %d %s", code, b)
 	}
+	// Funding sent at creation is refused: the payment must name the link.
+	if code, b := doReq(t, sealedReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenantID, nodeID), owner, "",
+		`{"mode":"restricted","required_attributes":["document_valid"],"billing":{"grant_id":"`+uuid.NewString()+`"}}`)); code != http.StatusBadRequest {
+		t.Fatalf("funding at creation: %d %s", code, b)
+	}
 
-	chosen := `["name","given_name","given_name_id","document_valid"]`
-	full := funding(testGrant, "privasys:given_name=10000", "privasys:document_valid=30")
-	code, link, raw := post(chosen, "once", full)
-	if code != 201 {
-		t.Fatalf("create link: %d %s", code, raw)
-	}
-	if got := fmt.Sprint(link["required_attributes"]); got != "[name given_name privasys:given_name privasys:document_valid]" {
-		t.Fatalf("required_attributes = %s", got)
-	}
+	link := sealedLink(t, ts.URL, tenantID, nodeID, owner,
+		`{"mode":"restricted","uses":"once","required_attributes":["name","given_name","given_name_id","document_valid"]}`)
+	linkID := link["id"].(string)
 	if got := fmt.Sprint(link["paid_attributes"]); got != "[privasys:given_name privasys:document_valid]" {
 		t.Fatalf("paid_attributes = %s", got)
 	}
-	if link["billing_state"] != billingFunded || link["billing_credits"] != float64(10030) {
-		t.Fatalf("billing: %s", raw)
+	if link["billing_state"] != billingAwaiting {
+		t.Fatalf("billing_state = %v, want awaiting_funding", link["billing_state"])
 	}
-	_, preview := previewLink(t, ts.URL, link["id"].(string), link["secret"].(string))
-	if preview["billing_grant"] != testGrant {
-		t.Fatalf("preview: %v", preview)
-	}
-	if len(market.bearers) != 0 {
-		t.Fatalf("Drive called the platform with %v", market.bearers)
-	}
+	paid := []string{"privasys:given_name", "privasys:document_valid"}
+	other := sealedLink(t, ts.URL, tenantID, nodeID, owner, `{"mode":"restricted","uses":"once","required_attributes":["document_valid"]}`)
 
-	// The same payment cannot fund another link, whoever creates it, nor
-	// once the first link is revoked.
-	if code, _, raw := post(chosen, "once", strings.Replace(full, testGrant, strings.ToUpper(testGrant), 1)); code != http.StatusConflict {
-		t.Fatalf("reused grant: %d %s", code, raw)
-	}
-	if code, b := doReq(t, sealedReq(t, "DELETE", fmt.Sprintf("%s/v1/tenants/%s/grants/%s", ts.URL, tenantID, link["id"]), owner, "", "")); code != http.StatusNoContent {
-		t.Fatalf("revoke: %d %s", code, b)
-	}
-	if code, _, raw := post(chosen, "once", full); code != http.StatusConflict {
-		t.Fatalf("grant of a revoked link: %d %s", code, raw)
-	}
-	otherTenant, otherNode, _ := ownerTenantWithFile(t, ts.URL, "user-9")
-	if code, b := doReq(t, sealedReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, otherTenant, otherNode), "user-9", "",
-		`{"mode":"restricted","required_attributes":["given_name_id"],"billing":`+full+`}`)); code != http.StatusConflict {
-		t.Fatalf("somebody else's grant: %d %s", code, b)
-	}
-
-	// What the payment does not cover, or covers for nothing, is refused.
-	for name, c := range map[string][2]string{
-		"no payment":       {`["given_name_id"]`, ""},
-		"not covered":      {`["given_name_id","document_valid"]`, funding(testGrant2, "privasys:document_valid=30")},
-		"priced at zero":   {`["given_name_id"]`, funding(testGrant2, "privasys:given_name=0")},
-		"covers nothing":   {`["given_name_id"]`, funding(testGrant2)},
-		"not a grant":      {`["given_name_id"]`, funding("%", "privasys:given_name=10000")},
-		"only free chosen": {`["name"]`, funding(testGrant2, "privasys:given_name=10000")},
-		"a bare key":       {`["given_name_id"]`, funding(testGrant2, "given_name=10000")},
-	} {
-		if code, _, raw := post(c[0], "many", c[1]); code != http.StatusBadRequest {
-			t.Errorf("%s: want 400, got %d %s", name, code, raw)
+	unfunded := func(name string) {
+		t.Helper()
+		_, preview := previewLink(t, ts.URL, linkID, link["secret"].(string))
+		if preview["billing_grant"] != nil || preview["billing_state"] != billingAwaiting {
+			t.Fatalf("%s: the refused payment was recorded: %v", name, preview)
 		}
 	}
-	// Free attributes need no payment.
-	if code, _, raw := post(`["name","given_name"]`, "many", ""); code != 201 {
-		t.Fatalf("free attributes: %d %s", code, raw)
+	revoked := market.browserMint(linkID, "drive-web", paid, 1, 0)
+	market.grants[revoked].Revoked = true
+	for name, c := range map[string]struct {
+		grant string
+		want  int
+	}{
+		"not a grant id":       {"%", http.StatusBadRequest},
+		"unknown to the app":   {uuid.NewString(), http.StatusBadRequest},
+		"another client":       {market.browserMint(linkID, "elsewhere", paid, 1, 0), http.StatusBadRequest},
+		"made out to another":  {market.browserMint(other["id"].(string), "drive-web", paid, 1, 0), http.StatusBadRequest},
+		"covers less":          {market.browserMint(linkID, "drive-web", paid[:1], 1, 0), http.StatusBadRequest},
+		"covers more":          {market.browserMint(linkID, "drive-web", append(paid, "privasys:birthdate"), 1, 0), http.StatusBadRequest},
+		"reusable for one-off": {market.browserMint(linkID, "drive-web", paid, 0, 0), http.StatusBadRequest},
+		"withdrawn":            {revoked, http.StatusBadRequest},
+		"no link_ref": {func() string {
+			g := market.browserMint(linkID, "drive-web", paid, 1, 0)
+			market.grants[g].LinkRef = ""
+			return g
+		}(), http.StatusBadRequest},
+	} {
+		if code, b := fundLink(t, ts.URL, tenantID, linkID, owner, c.grant); code != c.want {
+			t.Errorf("%s: %d %s, want %d", name, code, b, c.want)
+		}
+		unfunded(name)
+	}
+
+	grant := market.browserMint(linkID, "drive-web", paid, 1, 0)
+	code, raw := fundLink(t, ts.URL, tenantID, linkID, owner, grant)
+	if code != 200 || !strings.Contains(raw, `"billing_state":"funded"`) || !strings.Contains(raw, `"billing_credits":10030`) {
+		t.Fatalf("fund: %d %s", code, raw)
+	}
+	_, preview := previewLink(t, ts.URL, linkID, link["secret"].(string))
+	if preview["billing_grant"] != grant {
+		t.Fatalf("preview: %v", preview)
+	}
+	market.mu.Lock()
+	bearers := len(market.bearers)
+	market.mu.Unlock()
+	if bearers != 0 {
+		t.Fatalf("Drive sent %d calls with a token", bearers)
+	}
+	// The same payment never funds a second link.
+	if code, b := fundLink(t, ts.URL, tenantID, other["id"].(string), owner, grant); code/100 == 2 {
+		t.Fatalf("a payment on a second link: %d %s", code, b)
 	}
 
 	srv.InstallConfig(&config.Config{Mode: config.ModeSovereign})
@@ -119,47 +154,131 @@ func TestSealedSharerPaysWithTheirOwnAuthorisation(t *testing.T) {
 	}
 }
 
-// Renewing a link's payment must cover what it requires, and leaves the old
-// authorisation unusable for any other link.
+// A reusable link's payment carries the link's spending limit; a renewal must
+// cover what the link requires, and the payment it replaces is withdrawn.
 func TestRenewingALinksPayment(t *testing.T) {
-	ts, _, _ := billedServer(t)
+	ts, srv, market := billedServer(t)
 	const owner = "user-1"
 	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
-	path := fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenantID, nodeID)
-	create := func(billing string) (int, []byte) {
-		return doReq(t, sealedReq(t, "POST", path, owner, "",
-			`{"mode":"restricted","required_attributes":["document_valid"],"billing":`+billing+`}`))
+	link := sealedLink(t, ts.URL, tenantID, nodeID, owner,
+		`{"mode":"restricted","uses":"many","spend_limit_credits":500,"required_attributes":["document_valid"]}`)
+	linkID := link["id"].(string)
+	paid := []string{"privasys:document_valid"}
+	if code, b := fundLink(t, ts.URL, tenantID, linkID, owner, market.browserMint(linkID, "drive-web", paid, 0, 400)); code != http.StatusBadRequest {
+		t.Fatalf("another spending limit: %d %s", code, b)
 	}
-	code, b := create(funding(testGrant, "privasys:document_valid=30"))
-	if code != 201 {
-		t.Fatalf("create: %d %s", code, b)
+	first := market.browserMint(linkID, "drive-web", paid, 0, 500)
+	if code, b := fundLink(t, ts.URL, tenantID, linkID, owner, first); code != 200 {
+		t.Fatalf("fund: %d %s", code, b)
 	}
-	var link map[string]any
-	_ = json.Unmarshal(b, &link)
-	renew := func(billing string) int {
-		code, _ := doReq(t, sealedReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/links/%s/billing-grant", ts.URL, tenantID, link["id"]),
-			owner, "", `{"billing":`+billing+`}`))
-		return code
+	if code, b := fundLink(t, ts.URL, tenantID, linkID, owner, market.browserMint(linkID, "drive-web", []string{"privasys:given_name"}, 0, 500)); code != http.StatusBadRequest {
+		t.Fatalf("a payment for something else: %d %s", code, b)
 	}
-	if code := renew(funding(testGrant2, "privasys:given_name=10000")); code != http.StatusBadRequest {
-		t.Fatalf("a payment for something else: %d", code)
+	second := market.browserMint(linkID, "drive-web", paid, 0, 500)
+	if code, b := fundLink(t, ts.URL, tenantID, linkID, owner, second); code != 200 {
+		t.Fatalf("renew: %d %s", code, b)
 	}
-	if code := renew(funding(testGrant2, "privasys:document_valid=30")); code != 200 {
-		t.Fatalf("renew: %d", code)
-	}
-	_, preview := previewLink(t, ts.URL, link["id"].(string), link["secret"].(string))
-	if preview["billing_grant"] != testGrant2 {
+	_, preview := previewLink(t, ts.URL, linkID, link["secret"].(string))
+	if preview["billing_grant"] != second {
 		t.Fatalf("preview: %v", preview)
 	}
-	if code, b := create(funding(testGrant, "privasys:document_valid=30")); code != http.StatusConflict {
-		t.Fatalf("the replaced payment on another link: %d %s", code, b)
+	srv.sweepLinkBilling(context.Background(), time.Now().UTC())
+	if got := market.revokedByApp(); len(got) != 1 || got[0] != first {
+		t.Fatalf("withdrawn after the renewal: %v, want only the replaced payment", got)
+	}
+}
+
+// However a funded link ends, Drive withdraws its payment as itself, and keeps
+// trying until the platform confirms.
+func TestAnEndedLinkStopsBeingPaidFor(t *testing.T) {
+	ts, srv, market := billedServer(t)
+	ctx := context.Background()
+	const owner = "user-1"
+	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
+	body := `{"mode":"restricted","required_attributes":["document_valid"]}`
+	paid := "privasys:document_valid"
+
+	// Deleted by its sharer: withdrawn at once.
+	deleted := fundedSealedLink(t, ts.URL, market, tenantID, nodeID, owner, body, paid)
+	if code, b := doReq(t, sealedReq(t, "DELETE", fmt.Sprintf("%s/v1/tenants/%s/grants/%s", ts.URL, tenantID, deleted["id"]), owner, "", "")); code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", code, b)
+	}
+	if got := market.revokedByApp(); len(got) != 1 || got[0] != deleted["billing_grant"] {
+		t.Fatalf("after delete: %v", got)
+	}
+
+	// Gone with its node or tenant (the row cascades): withdrawn by the sweep.
+	cascaded := fundedSealedLink(t, ts.URL, market, tenantID, nodeID, owner, body, paid)
+	if _, err := srv.Store.DB.ExecContext(ctx, `DELETE FROM grants WHERE id = ?`, cascaded["id"]); err != nil {
+		t.Fatal(err)
+	}
+	srv.sweepLinkBilling(ctx, time.Now().UTC())
+	if got := market.revokedByApp(); len(got) != 1 {
+		t.Fatalf("a link just gone is left alone during the grace: %v", got)
+	}
+	srv.sweepLinkBilling(ctx, time.Now().UTC().Add(heldGrantGrace+time.Minute))
+	if got := market.revokedByApp(); len(got) != 2 || got[1] != cascaded["billing_grant"] {
+		t.Fatalf("after the cascade: %v", got)
+	}
+
+	// Expired: withdrawn by the sweep.
+	exp := time.Now().Add(time.Hour).Unix()
+	expiring := fundedSealedLink(t, ts.URL, market, tenantID, nodeID, owner,
+		fmt.Sprintf(`{"mode":"restricted","required_attributes":["document_valid"],"expires_unix":%d}`, exp), paid)
+	srv.sweepLinkBilling(ctx, time.Now().UTC().Add(2*time.Hour))
+	if got := market.revokedByApp(); len(got) != 3 || got[2] != expiring["billing_grant"] {
+		t.Fatalf("after expiry: %v", got)
+	}
+
+	// A withdrawal that fails is held and retried until it succeeds.
+	failing := fundedSealedLink(t, ts.URL, market, tenantID, nodeID, owner, body, paid)
+	market.mu.Lock()
+	market.failRevokes = 2
+	market.mu.Unlock()
+	if code, _ := doReq(t, sealedReq(t, "DELETE", fmt.Sprintf("%s/v1/tenants/%s/grants/%s", ts.URL, tenantID, failing["id"]), owner, "", "")); code != http.StatusNoContent {
+		t.Fatalf("delete: %d", code)
+	}
+	srv.sweepLinkBilling(ctx, time.Now().UTC())
+	if got := market.revokedByApp(); len(got) != 3 {
+		t.Fatalf("withdrawn despite the outage: %v", got)
+	}
+	held, _ := srv.Store.ListHeldBillingGrants(ctx)
+	if len(held) != 1 || held[0].GrantID != failing["billing_grant"] || held[0].Attempts != 2 {
+		t.Fatalf("held after two failures: %+v", held)
+	}
+	srv.sweepLinkBilling(ctx, time.Now().UTC())
+	if got := market.revokedByApp(); len(got) != 4 || got[3] != failing["billing_grant"] {
+		t.Fatalf("after the retry: %v", got)
+	}
+	if held, _ := srv.Store.ListHeldBillingGrants(ctx); len(held) != 0 {
+		t.Fatalf("still held: %+v", held)
+	}
+}
+
+// A link that asks for paid attributes and is never funded is removed.
+func TestAnUnfundedLinkIsRemoved(t *testing.T) {
+	ts, srv, _ := billedServer(t)
+	const owner = "user-1"
+	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
+	link := sealedLink(t, ts.URL, tenantID, nodeID, owner, `{"mode":"restricted","required_attributes":["document_valid"]}`)
+	free := sealedLink(t, ts.URL, tenantID, nodeID, owner, `{"mode":"restricted","required_attributes":["name"]}`)
+	srv.sweepLinkBilling(context.Background(), time.Now().UTC().Add(time.Hour))
+	if code, _ := previewLink(t, ts.URL, link["id"].(string), link["secret"].(string)); code != 200 {
+		t.Fatalf("removed within its day: %d", code)
+	}
+	srv.sweepLinkBilling(context.Background(), time.Now().UTC().Add(unfundedLinkLifetime+time.Hour))
+	if code, _ := previewLink(t, ts.URL, link["id"].(string), link["secret"].(string)); code == 200 {
+		t.Fatal("an unfunded link outlived its day")
+	}
+	if code, _ := previewLink(t, ts.URL, free["id"].(string), free["secret"].(string)); code != 200 {
+		t.Fatalf("a free link was removed: %d", code)
 	}
 }
 
 // The payment behind a link is told to its creator alone: anyone else who may
 // share the item sees the link, and could otherwise charge them with it.
 func TestOnlyTheCreatorIsToldThePayment(t *testing.T) {
-	ts, _, _ := billedServer(t)
+	ts, _, market := billedServer(t)
 	const owner, member = "user-1", "user-2"
 	code, b := doReq(t, bearerReq(t, "POST", ts.URL+"/v1/tenants", owner, `{"kind":"enterprise","name":"Team"}`))
 	if code != 201 {
@@ -173,12 +292,11 @@ func TestOnlyTheCreatorIsToldThePayment(t *testing.T) {
 		`{"user_sub":"`+member+`","role":"contributor"}`)); code/100 != 2 {
 		t.Fatalf("member: %d %s", code, b)
 	}
-	path := fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenant.ID, mkFolder(t, ts.URL, tenant.ID, owner, "shared", ""))
-	if code, b := doReq(t, sealedReq(t, "POST", path, owner, "",
-		`{"mode":"restricted","required_attributes":["document_valid"],"billing":`+funding(testGrant, "privasys:document_valid=30")+`}`)); code != 201 {
-		t.Fatalf("create: %d %s", code, b)
-	}
-	for sub, want := range map[string]string{owner: testGrant, member: ""} {
+	nodeID := mkFolder(t, ts.URL, tenant.ID, owner, "shared", "")
+	link := fundedSealedLink(t, ts.URL, market, tenant.ID, nodeID, owner,
+		`{"mode":"restricted","required_attributes":["document_valid"]}`, "privasys:document_valid")
+	path := fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenant.ID, nodeID)
+	for sub, want := range map[string]string{owner: link["billing_grant"].(string), member: ""} {
 		code, b := doReq(t, sealedReq(t, "GET", path, sub, "", ""))
 		var out struct {
 			Links []linkView `json:"links"`
@@ -194,17 +312,11 @@ func TestOnlyTheCreatorIsToldThePayment(t *testing.T) {
 // privasys.id mints for an app carries nothing a sign-in disclosed.
 // Anything that is not a proof buys nothing.
 func TestSealedVisitorPresentsTheProof(t *testing.T) {
-	ts, _, _ := billedServer(t)
+	ts, _, market := billedServer(t)
 	const owner, visitor = "user-1", "user-2"
 	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
-	code, b := doReq(t, sealedReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenantID, nodeID), owner, "",
-		`{"mode":"restricted","required_attributes":["document_valid","given_name"],"billing":`+
-			funding(testGrant, "privasys:document_valid=30")+`}`))
-	if code != 201 {
-		t.Fatalf("create: %d %s", code, b)
-	}
-	var link map[string]any
-	_ = json.Unmarshal(b, &link)
+	link := fundedSealedLink(t, ts.URL, market, tenantID, nodeID, owner,
+		`{"mode":"restricted","required_attributes":["document_valid","given_name"]}`, "privasys:document_valid")
 	call := func(verb, proof string) (int, string) {
 		code, b := doReq(t, sealedReq(t, "POST", fmt.Sprintf("%s/v1/links/%s/%s", ts.URL, link["id"], verb), visitor, "",
 			fmt.Sprintf(`{"secret":%q,"attributes":{"privasys:document_valid":%q,"given_name":"Ada"}}`, link["secret"], proof)))
@@ -229,15 +341,13 @@ func TestSealedVisitorPresentsTheProof(t *testing.T) {
 // A proof in the request goes through the same check as one in a token: the
 // real verifier refuses a "no", another person's and another app's.
 func TestAPresentedProofIsVerified(t *testing.T) {
-	ts, srv, _ := billedServer(t)
+	ts, srv, market := billedServer(t)
 	const owner, visitor = "user-1", "user-2"
 	issuer, mint := proofIssuer(t)
 	srv.Proofs = &disclosure.Verifier{Issuers: []string{issuer}}
 	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
-	_, b := doReq(t, sealedReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenantID, nodeID), owner, "",
-		`{"mode":"restricted","required_attributes":["document_valid"],"billing":`+funding(testGrant, "privasys:document_valid=30")+`}`))
-	var link map[string]any
-	_ = json.Unmarshal(b, &link)
+	link := fundedSealedLink(t, ts.URL, market, tenantID, nodeID, owner,
+		`{"mode":"restricted","required_attributes":["document_valid"]}`, "privasys:document_valid")
 	redeem := func(over map[string]any) (int, string) {
 		p := map[string]any{"iss": issuer, "sub": visitor, "aud": "drive-web", "claim": "document_valid",
 			"value": true, "exp": time.Now().Add(5 * time.Minute).Unix()}
@@ -261,5 +371,37 @@ func TestAPresentedProofIsVerified(t *testing.T) {
 	}
 	if code, b := redeem(nil); code != 200 || !strings.Contains(b, `"pending"`) {
 		t.Fatalf("a valid proof: %d %s", code, b)
+	}
+}
+
+// The bearer mint (SDK callers before 0.3.0) still works, says it is
+// deprecated, and names its link, so Drive can withdraw it as itself.
+func TestTheBearerMintIsDeprecatedAndNamesItsLink(t *testing.T) {
+	ts, _, market := billedServer(t)
+	const owner = "user-1"
+	tenantID, nodeID, _ := ownerTenantWithFile(t, ts.URL, owner)
+	req := bearerReq(t, "POST", fmt.Sprintf("%s/v1/tenants/%s/nodes/%s/links", ts.URL, tenantID, nodeID), owner,
+		`{"mode":"restricted","required_attributes":["document_valid"]}`)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var link map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&link)
+	if resp.StatusCode != 201 || resp.Header.Get("Deprecation") != "true" || link["billing_state"] != billingFunded {
+		t.Fatalf("bearer create: %d deprecation=%q %v", resp.StatusCode, resp.Header.Get("Deprecation"), link)
+	}
+	market.mu.Lock()
+	mints := append([]mintCall(nil), market.mints...)
+	market.mu.Unlock()
+	if len(mints) != 1 || mints[0].LinkRef != attrbilling.LinkRef(link["id"].(string)) {
+		t.Fatalf("minted %+v, want one grant naming the link", mints)
+	}
+	if code, b := doReq(t, bearerReq(t, "DELETE", fmt.Sprintf("%s/v1/tenants/%s/grants/%s", ts.URL, tenantID, link["id"]), owner, "")); code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", code, b)
+	}
+	if got := market.revokedByApp(); len(got) != 1 {
+		t.Fatalf("the bearer-minted grant was not withdrawn as Drive: %v", got)
 	}
 }

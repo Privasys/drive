@@ -151,6 +151,9 @@ type Server struct {
 	// before configure.
 	marketMu sync.Mutex
 	market   *attrbilling.Client
+	// MarketIdentity, when set, replaces the app identity on Drive's own
+	// marketplace calls (tests).
+	MarketIdentity attrbilling.IdentityHeaders
 	// linkFundMu makes "no other link carries this billing grant" and
 	// storing the link that does one step (linkfunding.go).
 	linkFundMu sync.Mutex
@@ -1552,29 +1555,26 @@ func (s *Server) handleRevokeGrant(w http.ResponseWriter, r *http.Request, p *Pr
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// withdrawLinkFunding revokes the standing billing grant of a link that was
-// just revoked, so the sharer's payment authorisation ends with the link.
-// Best effort, and for a bearer caller only: the web UI withdraws the grant
-// itself, with the sharer's own session. A link that no longer exists cannot
-// be previewed, so its grant is never handed out again anyway.
-func (s *Server) withdrawLinkFunding(r *http.Request, p *Principal, tenantID, grantID string) {
+// withdrawLinkFunding withdraws, as Drive, the billing grant of a link that
+// was just revoked, so the sharer's payment authorisation ends with the link.
+// A failure stays held and the sweep tries again (sweepLinkBilling).
+func (s *Server) withdrawLinkFunding(r *http.Request, _ *Principal, tenantID, grantID string) {
 	g, err := s.Grants.Get(r.Context(), grantID)
 	if err != nil || g.TenantID != tenantID || g.Subject != grants.SubjectLink {
 		return
 	}
-	var meta linkMeta
-	if json.Unmarshal([]byte(g.Meta), &meta) != nil || !meta.BillingStanding || meta.BillingGrant == "" {
+	meta, err := parseLinkMeta(g.Meta)
+	if err != nil {
 		return
 	}
-	if p.Bearer == "" {
-		return
-	}
-	m := s.marketClient()
-	if m == nil {
-		return
-	}
-	if err := m.Revoke(r.Context(), p.Bearer, meta.BillingGrant); err != nil {
-		log.Printf("links: withdrawing the funding of link %.8s: %v", grantID, err)
+	for _, id := range append([]string{meta.BillingGrant}, meta.PriorGrants...) {
+		if id == "" {
+			continue
+		}
+		s.holdFunding(r.Context(), tenantID, grantID, id)
+		if err := s.withdrawHeld(r.Context(), id); err != nil {
+			log.Printf("links: withdrawing the funding of link %.8s: %v (the sweep retries)", grantID, err)
+		}
 	}
 }
 

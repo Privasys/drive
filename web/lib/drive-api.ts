@@ -455,6 +455,9 @@ export interface CreatedLink {
     expires_at?: string;
     one_off?: boolean;
     spend_limit_credits?: number;
+    /** The required attributes that cost something: the link waits for their payment (fundLink). */
+    paid_attributes?: string[];
+    billing_state?: string;
 }
 
 export interface ResolvedLink {
@@ -506,9 +509,9 @@ export interface LinkRequest {
 }
 
 /**
- * Owner: mint a share link on a node. Secret is returned once. `billing` is
- * the payment the sharer authorised with the platform for the attributes that
- * cost something (lib/attribute-market).
+ * Owner: mint a share link on a node. Secret is returned once. A link whose
+ * attributes cost something is created unfunded and refuses visitors until
+ * fundLink gives it the payment the sharer authorised for it.
  */
 export function createLink(
     session: AppChannel,
@@ -520,7 +523,6 @@ export function createLink(
         requiredAttributes?: string[];
         expiresUnix?: number;
         label?: string;
-        billing?: LinkPayment;
         /** "once" closes the link after it has let one person in. */
         uses?: 'once' | 'many';
         /** Cap on what a reusable link's paid attributes may cost, in credits. */
@@ -538,10 +540,18 @@ export function createLink(
             expires_unix: opts.expiresUnix,
             label: opts.label,
             uses: opts.uses,
-            spend_limit_credits: opts.spendLimitCredits,
-            billing: opts.billing
+            spend_limit_credits: opts.spendLimitCredits
         }
     );
+}
+
+/**
+ * Owner: give a link the payment the sharer authorised with the platform for
+ * it (lib/attribute-market authorisePayment). Drive reads the payment there
+ * and takes it only if it is this link's.
+ */
+export function fundLink(session: AppChannel, tenantID: string, linkID: string, grantID: string): Promise<unknown> {
+    return json<unknown>(session, 'POST', `/v1/tenants/${tenantID}/links/${linkID}/billing-grant`, { grant_id: grantID });
 }
 
 /**

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AppChannel } from '@privasys/auth';
 import {
     createLink,
+    fundLink,
     getAttributeOffer,
     getPermissions,
     listLinks,
@@ -235,27 +236,33 @@ export function ShareDialog({
             const requires = mode === 'restricted' ? reqAttrs : [];
             const paid = offered ? paidKeys(offered, requires) : [];
             const spendLimitCredits = paid.length > 0 && uses === 'many' ? limitCredits : undefined;
-            const billing =
-                market && paid.length > 0
-                    ? await authorisePayment(await token(), {
-                          clientID: market.clientID,
-                          attributes: paid,
-                          once: uses === 'once',
-                          spendLimitCredits
-                      })
-                    : undefined;
             const created = await createLink(session, tenantID, node.id, {
                 mode,
                 scope: ['read'],
                 requiredAttributes: mode === 'restricted' ? requires : undefined,
                 uses,
-                spendLimitCredits,
-                billing
-            }).catch(async (e: unknown) => {
-                // No link, so nothing to pay for.
-                if (billing) await withdraw(billing.grant_id);
-                throw e;
+                spendLimitCredits
             });
+            // The link exists, unfunded: pay for it, made out to its id.
+            if (market && (created.paid_attributes?.length ?? 0) > 0) {
+                let grantID: string | undefined;
+                try {
+                    const payment = await authorisePayment(await token(), {
+                        clientID: market.clientID,
+                        attributes: created.paid_attributes ?? paid,
+                        once: uses === 'once',
+                        spendLimitCredits,
+                        linkID: created.id
+                    });
+                    grantID = payment.grant_id;
+                    await fundLink(session, tenantID, created.id, grantID);
+                } catch (e) {
+                    // A link nobody pays for only turns visitors away.
+                    await revokeGrant(session, tenantID, created.id).catch(() => undefined);
+                    if (grantID) await withdraw(grantID);
+                    throw e;
+                }
+            }
             setGenerated(created);
             await copyLink(created, created.secret);
             await load();

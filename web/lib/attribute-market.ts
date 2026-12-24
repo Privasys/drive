@@ -79,7 +79,7 @@ export function defaultSpendLimit(perVisitCredits: number | undefined): string {
  */
 export async function authorisePayment(
     token: string,
-    terms: { clientID: string; attributes: string[]; once: boolean; spendLimitCredits?: number }
+    terms: { clientID: string; attributes: string[]; once: boolean; spendLimitCredits?: number; linkID: string }
 ): Promise<LinkPayment> {
     const g = await call<{ id: string; expires_at?: string; attributes: PricedAttribute[] }>(
         token,
@@ -89,11 +89,26 @@ export async function authorisePayment(
             client_id: terms.clientID,
             attributes: terms.attributes,
             standing: true,
+            // The payment names the one link it is for, so Drive can check it
+            // is this link's before taking it (a digest: the platform never
+            // holds a working link id).
+            link_ref: await linkRef(terms.linkID),
             ...(terms.once ? { max_uses: 1 } : {}),
             ...(!terms.once && terms.spendLimitCredits ? { spend_limit_credits: terms.spendLimitCredits } : {})
         }
     );
     return { grant_id: g.id, ...(g.expires_at ? { expires_at: g.expires_at } : {}), attributes: g.attributes };
+}
+
+/** The reference a payment carries for the link it pays for. */
+export async function linkRef(linkID: string): Promise<string> {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(linkID));
+    return (
+        'sha256:' +
+        Array.from(new Uint8Array(digest))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('')
+    );
 }
 
 /** Withdraw a payment: nothing new is charged to it. */

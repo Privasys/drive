@@ -540,6 +540,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateAccessEvents(ctx); err != nil {
 		return fmt.Errorf("migrate access_events: %w", err)
 	}
+	if err := s.migrateBillingHeld(ctx); err != nil {
+		return fmt.Errorf("migrate billing_held: %w", err)
+	}
 	if err := s.migrateNodeExpiry(ctx); err != nil {
 		return fmt.Errorf("migrate node_expiry: %w", err)
 	}
