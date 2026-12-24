@@ -204,3 +204,27 @@ func TestOwnSubjectsRefuseATenantWithoutAnOwnerAccount(t *testing.T) {
 		t.Fatalf("with the account recorded: %d %s, want 201", resp.StatusCode, b)
 	}
 }
+
+// own_subjects is one-way: configure refuses to turn it off again, and a
+// configure that leaves it out keeps it on.
+func TestOwnSubjectsIsOneWay(t *testing.T) {
+	var srv *Server
+	ts := newFullServer(t, func(s *Server) { srv = s })
+	for _, c := range []struct {
+		body string
+		want int
+	}{
+		{`{"mode":"sovereign"}`, http.StatusOK},
+		{`{"mode":"sovereign","own_subjects":false}`, http.StatusOK},
+		{`{"mode":"sovereign","own_subjects":true}`, http.StatusOK},
+		{`{"mode":"sovereign","own_subjects":false}`, http.StatusConflict},
+		{`{"mode":"sovereign"}`, http.StatusOK},
+	} {
+		if resp, b := doJSON(t, "POST", ts.URL+"/configure", devAuth, c.body); resp.StatusCode != c.want {
+			t.Fatalf("%s: %d %s, want %d", c.body, resp.StatusCode, b, c.want)
+		}
+	}
+	if cfg := srv.CurrentConfig(); cfg == nil || !cfg.OwnSubjects {
+		t.Fatal("own_subjects went off")
+	}
+}

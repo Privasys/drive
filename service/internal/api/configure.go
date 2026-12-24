@@ -246,6 +246,12 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request, p *Prin
 	// The mode is immutable once set: it is the attested promise the
 	// instance made to its tenants (sovereign = no operator unlock path,
 	// ever). Defaults may change; the mode may not.
+	// own_subjects is one-way: turned off again, a new tenant's key would
+	// fall back to a Drive subject as its owner (keyowner.go).
+	if cur := s.CurrentConfig(); cur != nil && cur.OwnSubjects && !cfg.OwnSubjects {
+		httpError(w, http.StatusConflict, errors.New("own_subjects cannot be turned off once on"))
+		return
+	}
 	if cur := s.CurrentConfig(); cur != nil && cur.Mode != cfg.Mode {
 		httpError(w, http.StatusConflict, errors.New("operating mode is immutable once set (current: "+string(cur.Mode)+")"))
 		return
