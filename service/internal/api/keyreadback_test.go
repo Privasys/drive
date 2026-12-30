@@ -67,7 +67,7 @@ func TestResweepUnreadableNewKeyCommitsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake.vaultErrFor = sweepNewHandle
-	body := fmt.Sprintf(`{"items":[{"tenant_id":%q,"handle":%q,"grant":"g",
+	body := fmt.Sprintf(`{"items":[{"tenant_id":%q,"handle":%q,"carry":true,"grant":"g",
 		"constellation":{"endpoints":["https://new-1:8443"],"mrenclave":"new00","threshold":1}}]}`, tenantID, sweepNewHandle)
 	if resp := doSweep(t, ts, body); resp.Rekeyed != 0 || len(resp.Results) != 1 || !strings.Contains(resp.Results[0].Error, "read back new MEK") {
 		t.Fatalf("move onto a key no vault serves: %+v", resp.Results)

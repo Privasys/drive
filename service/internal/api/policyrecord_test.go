@@ -16,12 +16,16 @@ type recorderMEKs struct {
 	*perHandleMEKs
 	readErr error
 	reads   int
+	other   map[string]string // the policy at a handle, when not the usual one
 }
 
-func (f *recorderMEKs) ReadStoredPolicy(context.Context, vaultmek.Ref) (json.RawMessage, uint32, error) {
+func (f *recorderMEKs) ReadStoredPolicy(_ context.Context, ref vaultmek.Ref) (json.RawMessage, uint32, error) {
 	f.reads++
 	if f.readErr != nil {
 		return nil, 0, f.readErr
+	}
+	if p := f.other[ref.Handle]; p != "" {
+		return json.RawMessage(p), 4, nil
 	}
 	return json.RawMessage(`{"principals":{}}`), 4, nil
 }
@@ -79,7 +83,7 @@ func TestEagerPolicyRecord(t *testing.T) {
 	// A key that is due is named, with the days it has left.
 	due := func(rotated int64) dueKey {
 		t.Helper()
-		if _, err := srv.changeKeyRecord(context.Background(), tenantID, "", func(r *vaultmek.Ref) { r.RotatedAt = rotated }); err != nil {
+		if _, err := srv.changeKeyRecord(context.Background(), tenantID, "", func(r *vaultmek.Ref) error { r.RotatedAt = rotated; return nil }); err != nil {
 			t.Fatal(err)
 		}
 		var st struct {

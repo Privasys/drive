@@ -146,7 +146,7 @@ func TestResweepDoesNotTakeAnotherPersonsKeyAtTheNextHandle(t *testing.T) {
 	next, _ := vaultmek.NextGeneration(user1Handle)
 	fake.plant(next, "user-2")
 
-	resp := doSweep(t, ts, fmt.Sprintf(`{"items":[{"tenant_id":%q,"grant":"g","constellation":{"endpoints":["https://new-1:8443"],"mrenclave":"new00","threshold":1}}]}`, tenantID))
+	resp := doSweep(t, ts, fmt.Sprintf(`{"items":[{"tenant_id":%q,"carry":true,"grant":"g","constellation":{"endpoints":["https://new-1:8443"],"mrenclave":"new00","threshold":1}}]}`, tenantID))
 	if resp.Rekeyed != 0 || len(resp.Results) != 1 || !strings.Contains(resp.Results[0].Error, "key_not_own") {
 		t.Fatalf("sweep onto a planted key: %+v", resp)
 	}

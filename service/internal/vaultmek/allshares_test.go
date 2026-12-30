@@ -330,3 +330,22 @@ func TestARefusedMeasurementIsReportedWhenNothingFits(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// A key that carries its policy never takes a share made earlier, though it
+// fits: that share holds the policy of its own creation.
+func TestACarriedPolicyPassesOverSharesMadeEarlier(t *testing.T) {
+	mek, own := splitKey(t, 7)
+	const next = "apps.privasys.org/a/data/b/mek/v2"
+	g := &genSet{shares: map[string]*vsdk.Share{next + " v0": own[0]}, says: map[string]error{}}
+	old := Ref{Handle: oldHandle, Endpoints: fourEndpoints, Threshold: 2}
+	b := Bundle{Grant: "g", Endpoints: fourEndpoints, Threshold: 2, CarryFrom: &old}
+	c := g.client(mek)
+	ref := Ref{Handle: next, Endpoints: fourEndpoints, Threshold: 2}
+	if _, err := c.finishShares(context.Background(), b, ref, mek); !errors.Is(err, errGenerationBlocked) || len(g.shares) != 1 {
+		t.Fatalf("%v, %d shares", err, len(g.shares))
+	}
+	b.CarryFrom = nil
+	if n, err := c.finishShares(context.Background(), b, ref, mek); err != nil || n != 1 || len(g.shares) != 4 {
+		t.Fatalf("a sign-in: %d, %v, %d shares", n, err, len(g.shares))
+	}
+}

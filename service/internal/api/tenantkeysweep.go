@@ -136,6 +136,8 @@ type tenantKeyResweepItem struct {
 		OIDCAudience      string   `json:"oidc_audience"`
 		OIDCIssuer        string   `json:"oidc_issuer"`
 	} `json:"constellation"`
+	// Carry must be set: every tenant key belongs to a person, who is not
+	// here, so nothing about who may use it may change with the move.
 	// Carry makes the new key carry the current key's policy, read from its
 	// vaults, instead of the grant's (a renewal with a carried policy; needs
 	// vault-v0.40.0+ on the new constellation). The grant only admits it.
@@ -261,6 +263,11 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 		return out
 	}
 
+	if !item.Carry {
+		out.Error = "carry is required: a person owns this key, and a grant must not change its policy while they are away"
+		return out
+	}
+
 	// Read the outgoing MEK while its constellation still serves it. This is
 	// the app's own TEE principal exercising ExportKey — the same read that
 	// happens after a restart — so no owner has to be present.
@@ -284,16 +291,14 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 		Audience:     item.Constellation.OIDCAudience,
 		Issuer:       item.Constellation.OIDCIssuer,
 	}
-	if item.Carry {
-		src := oldRef
-		if src.Issuer == "" {
-			src.Issuer = item.SourceOIDCIssuer
-		}
-		if src.Audience == "" {
-			src.Audience = item.SourceOIDCAudience
-		}
-		bundle.CarryFrom = &src
+	src := oldRef
+	if src.Issuer == "" {
+		src.Issuer = item.SourceOIDCIssuer
 	}
+	if src.Audience == "" {
+		src.Audience = item.SourceOIDCAudience
+	}
+	bundle.CarryFrom = &src
 	// Provision generates fresh material — the point of this sweep. A key
 	// already at that handle from an interrupted run is adopted by reading
 	// it back, so a retry converges instead of failing forever.
@@ -327,6 +332,11 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 	newMEK, err := s.MEKs.ReadVault(ctx, newRef)
 	if err != nil {
 		out.Error = "read back new MEK: " + err.Error()
+		return out
+	}
+	// Also for a key that was already there: its policy is another attempt's.
+	if err := s.samePolicy(ctx, oldRef, newRef); err != nil {
+		out.Error = err.Error()
 		return out
 	}
 

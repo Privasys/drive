@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Privasys/drive/service/internal/config"
@@ -151,7 +150,10 @@ func (s *Server) rearmTenantKey(ctx context.Context, tenantID, existingRef, attT
 	}
 	if attToken != "" {
 		// Onto the key now on record: it may have been renewed since.
-		if ref, err = s.changeKeyRecord(ctx, tenantID, "", func(r *vaultmek.Ref) { r.AttToken = attToken }); err != nil {
+		if ref, err = s.changeKeyRecord(ctx, tenantID, "", func(r *vaultmek.Ref) error {
+			r.AttToken = attToken
+			return nil
+		}); err != nil {
 			return "", http.StatusInternalServerError, err
 		}
 	}
@@ -168,7 +170,7 @@ func (s *Server) rearmTenantKey(ctx context.Context, tenantID, existingRef, attT
 // so that what was read a moment ago never puts an earlier key back. handle,
 // when given, is the key the change is about: another one on record is left
 // alone, and that is an error.
-func (s *Server) changeKeyRecord(ctx context.Context, tenantID, handle string, change func(*vaultmek.Ref)) (vaultmek.Ref, error) {
+func (s *Server) changeKeyRecord(ctx context.Context, tenantID, handle string, change func(*vaultmek.Ref) error) (vaultmek.Ref, error) {
 	for range 5 {
 		cur, err := s.Store.TenantMekRef(ctx, tenantID)
 		if err != nil {
@@ -181,7 +183,9 @@ func (s *Server) changeKeyRecord(ctx context.Context, tenantID, handle string, c
 		if handle != "" && ref.Handle != handle {
 			return vaultmek.Ref{}, fmt.Errorf("the tenant's key is no longer %s but %s", handle, ref.Handle)
 		}
-		change(&ref)
+		if err := change(&ref); err != nil {
+			return vaultmek.Ref{}, err
+		}
 		if ok, err := s.Store.ReplaceTenantMekRef(ctx, tenantID, cur, vaultmek.RefJSON(ref)); err != nil || ok {
 			return ref, err
 		}
@@ -203,63 +207,30 @@ func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID string, req 
 	if req.Grant == "" || len(req.Constellation.Endpoints) == 0 {
 		return false, ""
 	}
-	// One at a time per tenant, and from the key now on record: another
-	// sign-in may just have renewed it. A sign-in never waits for a renewal
-	// that is running (a vault may be down); the next one looks again.
-	muAny, _ := s.rotateMu.LoadOrStore(tenantID, &sync.Mutex{})
-	mu := muAny.(*sync.Mutex)
-	if !mu.TryLock() {
+	from, to, err := s.renewTenantKey(ctx, tenantID, req.bundle(), false)
+	if errors.Is(err, errRenewalNotDue) || errors.Is(err, errRenewalRunning) {
 		return false, ""
 	}
-	defer mu.Unlock()
-	existingRef, err := s.Store.TenantMekRef(ctx, tenantID)
 	if err != nil {
+		log.Printf("tenantkey: rotation of %s skipped: %v", from, err)
 		return false, ""
 	}
-	ref, err := vaultmek.ParseRef(existingRef)
-	if err != nil {
-		return false, ""
+	log.Printf("tenantkey: rotated %s -> %s", from, to)
+	return true, to
+}
+
+// bundle is where and under which grant the request has a key made.
+func (r *tenantKeyRequest) bundle() vaultmek.Bundle {
+	return vaultmek.Bundle{
+		Grant:        r.Grant,
+		Endpoints:    r.Constellation.Endpoints,
+		MrenclaveHex: r.Constellation.Mrenclave,
+		AttServer:    r.Constellation.AttestationServer,
+		AttToken:     r.AttestationToken,
+		Threshold:    r.Constellation.Threshold,
+		Audience:     r.Constellation.OIDCAudience,
+		Issuer:       r.Constellation.OIDCIssuer,
 	}
-	aged := rotationDue(ref)
-	moved := ref.MrenclaveHex != req.Constellation.Mrenclave ||
-		!sameEndpointSet(ref.Endpoints, req.Constellation.Endpoints)
-	if !aged && !moved {
-		return false, ""
-	}
-	b := vaultmek.Bundle{
-		Grant:        req.Grant,
-		Endpoints:    req.Constellation.Endpoints,
-		MrenclaveHex: req.Constellation.Mrenclave,
-		AttServer:    req.Constellation.AttestationServer,
-		AttToken:     req.AttestationToken,
-		Threshold:    req.Constellation.Threshold,
-		Audience:     req.Constellation.OIDCAudience,
-		Issuer:       req.Constellation.OIDCIssuer,
-	}
-	newRef, rerr := s.MEKs.Regenerate(ctx, ref, b)
-	if rerr == nil {
-		// The tenant moves only onto a key its new vaults serve.
-		if _, verr := s.MEKs.ReadVault(ctx, newRef); verr != nil {
-			rerr = fmt.Errorf("read back the new generation: %w", verr)
-		}
-	}
-	if rerr != nil {
-		log.Printf("tenantkey: rotation of %s skipped: %v", ref.Handle, rerr)
-		s.noteRotation(tenantID, rerr)
-		return false, ""
-	}
-	if _, serr := s.changeKeyRecord(ctx, tenantID, ref.Handle, func(r *vaultmek.Ref) { *r = newRef }); serr != nil {
-		// The new generation exists on the vaults but the index still
-		// points at the old one; the old key stays valid, and the next
-		// login adopts the new generation (Regenerate verifies the
-		// material matches before adopting an existing handle).
-		log.Printf("tenantkey: rotated %s -> %s but persisting the ref failed: %v", ref.Handle, newRef.Handle, serr)
-		s.noteRotation(tenantID, serr)
-		return false, ""
-	}
-	s.noteRotation(tenantID, nil)
-	log.Printf("tenantkey: rotated %s -> %s (aged=%t constellation_changed=%t)", ref.Handle, newRef.Handle, aged, moved)
-	return true, newRef.Handle
 }
 
 // sameEndpointSet reports whether two endpoint lists name the same set,

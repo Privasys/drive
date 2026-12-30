@@ -473,7 +473,7 @@ func TestTenantKeyRearmRotatesAgedKey(t *testing.T) {
 	// renews.
 	setDue := func() {
 		t.Helper()
-		if _, err := srv.changeKeyRecord(context.Background(), tenant.ID, "", func(r *vaultmek.Ref) { r.RotatedAt = 0 }); err != nil {
+		if _, err := srv.changeKeyRecord(context.Background(), tenant.ID, "", func(r *vaultmek.Ref) error { r.RotatedAt = 0; return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -508,7 +508,7 @@ func TestTenantKeyRearmRotatesAgedKey(t *testing.T) {
 		t.Fatalf("sign-ins at the same time: %v, on record %s, %v", fake.regenerated, raw, err)
 	}
 	// What was read before the renewal is not written over it.
-	if _, err := srv.changeKeyRecord(context.Background(), tenant.ID, strings.TrimSuffix(fake.regenerated[1], "3")+"2", func(*vaultmek.Ref) {}); err == nil {
+	if _, err := srv.changeKeyRecord(context.Background(), tenant.ID, strings.TrimSuffix(fake.regenerated[1], "3")+"2", func(*vaultmek.Ref) error { return nil }); err == nil {
 		t.Fatal("a change meant for the earlier key was written")
 	}
 

@@ -119,7 +119,8 @@ func TestResweepRekeysTenantAndKeepsContentReadable(t *testing.T) {
 	ts, srv := newTestServer(t)
 	fake := newPerHandleMEKs()
 	oldMEK := fake.seed(sweepOldHandle)
-	srv.MEKs = fake
+	policies := &recorderMEKs{perHandleMEKs: fake}
+	srv.MEKs = policies
 
 	tenantID := createTenantForSweep(t, ts)
 
@@ -139,10 +140,21 @@ func TestResweepRekeysTenantAndKeepsContentReadable(t *testing.T) {
 	// Replacing the bytes keeps the first as a previous version.
 	replaceContentForSweep(t, ts, tenantID, nodeIDByName(t, ts, tenantID, "notes.txt"), "second version")
 
-	body := fmt.Sprintf(`{"items":[{"tenant_id":%q,"handle":%q,"grant":"g",
+	body := fmt.Sprintf(`{"items":[{"tenant_id":%q,"handle":%q,"carry":true,"grant":"g",
 		"attestation_token":"t",
 		"constellation":{"endpoints":["https://new-1:8443"],"mrenclave":"new00","attestation_server":"https://as","threshold":1}}]}`,
 		tenantID, sweepNewHandle)
+	// A grant alone would change who may use the key; and a new key that does
+	// not hold the old one's policy is not used.
+	if resp := doSweep(t, ts, strings.Replace(body, `"carry":true,`, "", 1)); resp.Rekeyed != 0 || !strings.Contains(resp.Results[0].Error, "carry is required") {
+		t.Fatalf("without carry: %+v", resp.Results)
+	}
+	policies.other = map[string]string{sweepNewHandle: `{"principals":{"tees":["more"]}}`}
+	if resp := doSweep(t, ts, body); resp.Rekeyed != 0 || !strings.Contains(resp.Results[0].Error, "is not the one of") {
+		t.Fatalf("another policy on the new key: %+v", resp.Results)
+	}
+	policies.other = nil
+
 	resp := doSweep(t, ts, body)
 	if resp.Rekeyed != 1 {
 		t.Fatalf("rekeyed = %d, results = %+v", resp.Rekeyed, resp.Results)
@@ -229,7 +241,7 @@ func TestResweepUnreadableOldKeyCommitsNothing(t *testing.T) {
 	}
 	fake.loadErrFor = sweepOldHandle
 
-	body := fmt.Sprintf(`{"items":[{"tenant_id":%q,"handle":%q,"grant":"g",
+	body := fmt.Sprintf(`{"items":[{"tenant_id":%q,"handle":%q,"carry":true,"grant":"g",
 		"constellation":{"endpoints":["https://new-1:8443"],"mrenclave":"new00","threshold":1}}]}`,
 		tenantID, sweepNewHandle)
 	resp := doSweep(t, ts, body)

@@ -487,6 +487,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /v1/admin/tenant-keys/pending", s.configureAuth(s.handleTenantKeysPending))
 	mux.Handle("POST /v1/admin/tenant-keys/pending", s.configureAuth(s.handleTenantKeysPending))
 	mux.Handle("POST /v1/admin/tenant-keys/resweep", s.configureAuth(s.handleTenantKeysResweep))
+	mux.Handle("POST /v1/admin/tenant-keys/renew", s.configureAuth(s.handleTenantKeysRenew))
 	mux.Handle("GET /v1/admin/audit/summary", s.configureAuth(s.handleAuditSummary))
 	mux.Handle("GET /v1/admin/counts", s.configureAuth(s.handleOperatorCounts))
 	mux.Handle("POST /v1/admin/counts", s.configureAuth(s.handleOperatorCounts))

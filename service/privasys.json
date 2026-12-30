@@ -1247,10 +1247,18 @@
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
+            "name": "tenant_keys_renew",
+            "title": "Renew tenant keys that are due",
+            "endpoint": "/v1/admin/tenant-keys/renew",
+            "description": "Renew the keys of people who do not sign in, before they end: the same key, with the policy it has, at its next handle. Only keys that are due. Each item brings an operator-fetched grant, its attestation_token and constellation; the person finds an entry in their history. Instance operator (app owner/admin) only.",
+            "x-privasys": { "auth": "owner" },
+            "inputSchema": { "type": "object", "properties": { "items": { "type": "array" } }, "required": ["items"] }
+        },
+        {
             "name": "tenant_keys_resweep",
             "title": "Move tenant keys",
             "endpoint": "/v1/admin/tenant-keys/resweep",
-            "description": "Move tenant keys onto new keys from operator-fetched grants (dry_run to check first). Instance operator (app owner/admin) only.",
+            "description": "Move tenant keys onto NEW keys on another vault group, from operator-fetched grants (dry_run to check first; carry must be true). To renew a key before it ends use tenant_keys_renew. Instance operator (app owner/admin) only.",
             "x-privasys": { "auth": "owner" },
             "inputSchema": { "type": "object", "properties": { "dry_run": { "type": "boolean" }, "items": { "type": "array" } } }
         },

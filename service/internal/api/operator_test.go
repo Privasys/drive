@@ -45,6 +45,7 @@ func TestTenantKeyRoutesAreOperatorOnly(t *testing.T) {
 		{"GET", "/v1/admin/tenant-keys/pending"},
 		{"POST", "/v1/admin/tenant-keys/pending"},
 		{"POST", "/v1/admin/tenant-keys/resweep"},
+		{"POST", "/v1/admin/tenant-keys/renew"},
 		{"GET", "/v1/admin/tenant-keys/records"},
 		{"GET", "/v1/admin/counts"},
 		{"POST", "/v1/admin/tenant-keys/records"},
@@ -140,7 +141,7 @@ func TestEveryOperatorToolIsOwnerInManifest(t *testing.T) {
 		"/tools/purge_tenant": true, "/tools/list_subjects": true, "/tools/rekey_subjects": true,
 		"/actions/drain_local_objects": true, "/actions/drain_local_objects/status": true,
 		"/v1/admin/tenant-keys/records": true, "/v1/admin/tenant-keys/pending": true,
-		"/v1/admin/tenant-keys/resweep": true, "/v1/admin/audit/summary": true, "/v1/admin/counts": true,
+		"/v1/admin/tenant-keys/resweep": true, "/v1/admin/tenant-keys/renew": true, "/v1/admin/audit/summary": true, "/v1/admin/counts": true,
 	}
 	seen := map[string]bool{}
 	for _, tool := range m.Tools {

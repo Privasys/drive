@@ -124,7 +124,8 @@ func keyDeleted(err error) bool {
 }
 
 // errGenerationBlocked marks a generation no renewal can use: shares were read
-// there that do not fit the key, or a vault says that its key there was deleted.
+// there that do not fit the key or its policy, or a vault says that its key
+// there was deleted.
 // Any other error of a vault, or its silence, is never taken for that.
 var errGenerationBlocked = errors.New("this generation cannot be used")
 
@@ -163,6 +164,11 @@ func (c *Client) finishShares(ctx context.Context, b Bundle, ref Ref, mek []byte
 	}
 	if deleted != "" {
 		return 0, fmt.Errorf("vaultmek: %s: %w: deleted on %s", ref.Handle, errGenerationBlocked, deleted)
+	}
+	if b.CarryFrom != nil && len(have) > 0 {
+		// Shares made earlier hold the policy of their own creation, and a
+		// key that carries its policy must hold it on every vault.
+		return 0, fmt.Errorf("vaultmek: %s: %w: it holds shares of an earlier attempt", ref.Handle, errGenerationBlocked)
 	}
 	all, err := completeShares(mek, have, ref.needed(), len(ref.Endpoints))
 	if err != nil {
