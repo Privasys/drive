@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -49,7 +50,8 @@ func TestTheOperatorRenewsAKeyItsOwnerDoesNot(t *testing.T) {
 	srv.MEKs = fake
 	tenantID := createTenantForSweep(t, ts)
 	const day = 24 * time.Hour
-	ref := vaultmek.Ref{Handle: sweepOldHandle, Endpoints: []string{"v:1"}, MrenclaveHex: "00", Threshold: 1,
+	ref := vaultmek.Ref{Handle: sweepOldHandle, Endpoints: []string{"v:1", "v:2", "v:3"}, MrenclaveHex: "00", Threshold: 2,
+		AttServer: "https://as", Audience: "vaults", Issuer: "https://idp",
 		RotatedAt: time.Now().Add(-70 * day).Unix(), Policy: json.RawMessage(`{"principals":{}}`), PolicyVersion: 4}
 	if _, err := srv.switchTenantMEK(context.Background(), tenantID, srv.MEK, mek, ref); err != nil {
 		t.Fatal(err)
@@ -57,7 +59,7 @@ func TestTheOperatorRenewsAKeyItsOwnerDoesNot(t *testing.T) {
 	uploadFileForSweep(t, ts, tenantID, "notes.txt", "still here")
 
 	item := func(more string) string {
-		return fmt.Sprintf(`{"items":[{"tenant_id":%q,%s"grant":"g","attestation_token":"t","constellation":{"endpoints":["v:1"],"mrenclave":"00","threshold":1}}]}`, tenantID, more)
+		return fmt.Sprintf(`{"items":[{"tenant_id":%q,%s"grant":"g","attestation_token":"t"}]}`, tenantID, more)
 	}
 	renew := func(body string) tenantKeyRenewResult {
 		t.Helper()
@@ -110,9 +112,29 @@ func TestTheOperatorRenewsAKeyItsOwnerDoesNot(t *testing.T) {
 		}
 	}
 
-	stays("a handle in the request", renew(item(`"handle":"`+sweepNewHandle+`",`)), "failed", "handle is not accepted")
-	stays("an owner's token", renew(item(`"owner_token":"x",`)), "failed", "owner_token is not accepted")
-	stays("no grant", renew(strings.Replace(item(""), `"grant":"g",`, "", 1)), "failed", "are required")
+	// The key is due, and the request says more than a tenant and a grant.
+	// Refused with no vault client at all: no vault is asked.
+	srv.MEKs = nil
+	for name, more := range map[string]string{
+		"a handle":           `"handle":"` + sweepNewHandle + `",`,
+		"an owner's token":   `"owner_token":"x",`,
+		"another mrenclave":  `"constellation":{"endpoints":["v:1","v:2","v:3"],"mrenclave":"11","threshold":2},`,
+		"another endpoint":   `"constellation":{"endpoints":["v:1","v:2","x:9"],"mrenclave":"00","threshold":2},`,
+		"threshold 1":        `"constellation":{"endpoints":["v:1","v:2","v:3"],"mrenclave":"00","threshold":1},`,
+		"its own vaults":     `"constellation":{"endpoints":["v:1","v:2","v:3"],"mrenclave":"00","threshold":2},`,
+		"an endpoint beside": `"endpoints":["x:9"],`,
+	} {
+		resp, err := http.DefaultClient.Do(operatorReq(t, "POST", ts.URL+"/v1/admin/tenant-keys/renew", item(more)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || onRecord().Handle != sweepOldHandle || history() != 0 {
+			t.Errorf("%s in the request: %d, the tenant is on %s", name, resp.StatusCode, onRecord().Handle)
+		}
+	}
+	srv.MEKs = fake
+	stays("no grant", renew(strings.Replace(item(""), `"grant":"g",`, "", 1)), "failed", "grant is required")
 	if len(fake.bundles) != 0 {
 		t.Fatal("a refused request reached the vaults")
 	}
@@ -132,6 +154,11 @@ func TestTheOperatorRenewsAKeyItsOwnerDoesNot(t *testing.T) {
 	for _, b := range fake.bundles {
 		if b.CarryFrom == nil || b.CarryFrom.Handle != sweepOldHandle {
 			t.Fatal("a renewal by the operator did not carry the key's policy")
+		}
+		b.CarryFrom = nil
+		if want := (vaultmek.Bundle{Grant: "g", AttToken: "t", Endpoints: ref.Endpoints, MrenclaveHex: "00", Threshold: 2,
+			AttServer: "https://as", Audience: "vaults", Issuer: "https://idp"}); !reflect.DeepEqual(b, want) {
+			t.Fatalf("a renewal by the operator goes to %+v, want the group on record", b)
 		}
 	}
 
@@ -156,7 +183,7 @@ func TestTheOperatorRenewsAKeyItsOwnerDoesNot(t *testing.T) {
 				t.Errorf("sign-in during the renewal: %s, %v", h, err)
 			}
 			req := &tenantKeyRequest{Grant: "person"}
-			req.Constellation.Endpoints, req.Constellation.Mrenclave = []string{"v:1"}, "00"
+			req.Constellation.Endpoints, req.Constellation.Mrenclave = ref.Endpoints, "00"
 			if rotated, _ := srv.maybeRotateTenantKey(context.Background(), tenantID, req); rotated {
 				t.Error("the sign-in renewed the key too")
 			}
@@ -230,12 +257,9 @@ func TestTheOperatorRenewsAKeyItsOwnerDoesNot(t *testing.T) {
 		t.Errorf("history: %+v, %v", rows, err)
 	}
 
-	// Fresh now: neither the same group nor another makes it due.
+	// Fresh now.
 	if res := renew(item("")); res.Status != "not_due" {
 		t.Errorf("a fresh key: %+v", res)
-	}
-	if res := renew(strings.Replace(item(""), `"mrenclave":"00"`, `"mrenclave":"11"`, 1)); res.Status != "not_due" {
-		t.Errorf("a fresh key, another group: %+v", res)
 	}
 	if res := renew(beforeUpdate); res.Status != "not_due" {
 		t.Errorf("a fresh key, before an update: %+v", res)

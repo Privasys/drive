@@ -8,14 +8,16 @@ package api
 // nothing is re-wrapped and a copy the person exported still opens their
 // files. What differs is that the person is away, so nothing about who may
 // use the key may change: the new generation carries the current one's policy,
-// read from its vaults, and is used only when every vault confirms it. The
-// grant that the operator brings admits the creation and decides nothing.
+// read from its vaults, stays on the vault group on record, and is used only
+// when every vault confirms it. The grant that the operator brings admits the creation and decides nothing.
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"sync"
@@ -37,7 +39,7 @@ const renewBeforeUpdateAfter = 7 * 24 * time.Hour
 
 // What the person reads in their history, and Drive's website shows.
 const (
-	renewedBeforeItEnded = "A key ends 90 days after it was made, and you had not signed in to renew it."
+	renewedBeforeItEnded = "A key ends 90 days after it was made, and yours had not been renewed yet."
 	renewedBeforeUpdate  = "This was done before a platform update, to give your key its full time."
 )
 
@@ -46,8 +48,9 @@ const auditKeyRenewedByOperator = "key_renewed_by_operator"
 
 // renewTenantKey re-creates the tenant's key at its next generation and moves
 // the tenant onto it, when the key is older than dueAfter. byOperator says that
-// the person is away: only a key that is due, and always with the policy it
-// has. It returns the handles.
+// the person is away: only a key that is due, always with the policy it has,
+// and on the vault group on record, whatever group b names. It returns the
+// handles.
 //
 // One at a time per tenant, and from the key now on record: another sign-in
 // may just have renewed it. Nobody waits for a renewal that is running (a
@@ -70,8 +73,11 @@ func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek
 	if err != nil {
 		return "", "", err
 	}
+	if byOperator {
+		b = onItsGroup(ref, b.Grant, b.AttToken)
+	}
 	moved := ref.MrenclaveHex != b.MrenclaveHex || !sameEndpointSet(ref.Endpoints, b.Endpoints)
-	if !olderThan(ref, dueAfter) && (byOperator || !moved) {
+	if !olderThan(ref, dueAfter) && !moved {
 		return ref.Handle, "", errRenewalNotDue
 	}
 
@@ -92,6 +98,15 @@ func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek
 		return ref.Handle, "", err
 	}
 	return ref.Handle, newRef.Handle, nil
+}
+
+// onItsGroup is a bundle for the vault group that ref is on.
+func onItsGroup(ref vaultmek.Ref, grant, attToken string) vaultmek.Bundle {
+	return vaultmek.Bundle{
+		Grant: grant, AttToken: attToken,
+		Endpoints: ref.Endpoints, MrenclaveHex: ref.MrenclaveHex, AttServer: ref.AttServer,
+		Threshold: ref.Threshold, Audience: ref.Audience, Issuer: ref.Issuer,
+	}
 }
 
 // newGeneration makes the next generation of ref and proves it: every vault
@@ -141,11 +156,12 @@ func (s *Server) samePolicy(ctx context.Context, old, next vaultmek.Ref) error {
 	return nil
 }
 
-// tenantKeyRenewItem names a tenant and brings the grant for its new key. It
-// has no handle: Drive works that out.
+// tenantKeyRenewItem names a tenant and brings the grant for its new key, and
+// nothing else: Drive works out the handle, and the vaults are those on record.
 type tenantKeyRenewItem struct {
-	TenantID string `json:"tenant_id"`
-	tenantKeyRequest
+	TenantID         string `json:"tenant_id"`
+	Grant            string `json:"grant"`
+	AttestationToken string `json:"attestation_token"`
 }
 
 type tenantKeyRenewResult struct {
@@ -173,8 +189,11 @@ func (s *Server) handleTenantKeysRenew(w http.ResponseWriter, r *http.Request, p
 		// BeforePlatformUpdate also renews keys that are not due yet.
 		BeforePlatformUpdate bool `json:"before_platform_update"`
 	}
-	if err := readJSON(r, &req); err != nil {
-		httpError(w, http.StatusBadRequest, err)
+	// A field that is not one of these is refused, never silently ignored.
+	dec := json.NewDecoder(io.LimitReader(r.Body, 16<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		httpError(w, http.StatusBadRequest, fmt.Errorf("an item takes tenant_id, grant and attestation_token only: %w", err))
 		return
 	}
 	if len(req.Items) == 0 {
@@ -201,22 +220,16 @@ func (s *Server) renewByOperator(ctx context.Context, item tenantKeyRenewItem, a
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operatorRenewalTime)
 	defer cancel()
 	out := tenantKeyRenewResult{TenantID: item.TenantID, Status: "failed"}
-	switch {
-	case item.Handle != "":
-		out.Error = "handle is not accepted: Drive works out the next one"
-		return out
-	case item.OwnerToken != "":
-		out.Error = "owner_token is not accepted: an app never receives a platform token"
-		return out
-	case item.Grant == "" || len(item.Constellation.Endpoints) == 0:
-		out.Error = "grant and constellation.endpoints are required"
+	if item.Grant == "" {
+		out.Error = "grant is required"
 		return out
 	}
 	dueAfter, why := mekRotateAfter, renewedBeforeItEnded
 	if beforeUpdate {
 		dueAfter, why = renewBeforeUpdateAfter, renewedBeforeUpdate
 	}
-	from, to, err := s.renewTenantKey(ctx, item.TenantID, item.bundle(), true, dueAfter)
+	from, to, err := s.renewTenantKey(ctx, item.TenantID,
+		vaultmek.Bundle{Grant: item.Grant, AttToken: item.AttestationToken}, true, dueAfter)
 	out.From = from
 	switch {
 	case errors.Is(err, errRenewalNotDue):
