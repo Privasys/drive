@@ -174,6 +174,25 @@ func TestTheOperatorRenewsAKeyItsOwnerDoesNot(t *testing.T) {
 	if history() != 1 {
 		t.Errorf("%d entries in the person's history, want 1", history())
 	}
+	// The person's own view of it, as Drive's website asks for it.
+	hr, err := http.DefaultClient.Do(authedReq(t, "GET", ts.URL+"/v1/tenants/"+tenantID+"/audit?event="+auditKeyRenewedByOperator, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen struct {
+		Audit []struct {
+			Event string    `json:"event"`
+			At    time.Time `json:"at"`
+		} `json:"audit"`
+	}
+	err = json.NewDecoder(hr.Body).Decode(&seen)
+	hr.Body.Close()
+	if err != nil || len(seen.Audit) != 1 || seen.Audit[0].Event != auditKeyRenewedByOperator || time.Since(seen.Audit[0].At).Abs() > time.Hour {
+		t.Errorf("the person sees %+v, %v", seen, err)
+	}
+	if m := keyRenewedMessage(tenantID); m["kind"] != "reminder" || m["path"] != "/#security/"+tenantID || len(m) != 2 {
+		t.Errorf("message: %v", m)
+	}
 	if got, _ := base.Load(context.Background(), onRecord()); string(got) != string(mek) {
 		t.Error("it is another key: a copy the person exported would no longer open their files")
 	}

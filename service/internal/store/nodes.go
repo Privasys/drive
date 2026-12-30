@@ -800,6 +800,21 @@ func (s *Store) AppendAudit(ctx context.Context, tenantID, event, actor, detail 
 	return err
 }
 
+// LatestAudit returns a tenant's audit rows of one event, newest first.
+func (s *Store) LatestAudit(ctx context.Context, tenantID, event string, limit int) ([]AuditRow, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := s.DB.QueryContext(ctx, s.q(
+		`SELECT seq, tenant_id, event, actor, detail, at FROM audit
+		 WHERE tenant_id = ? AND event = ? ORDER BY seq DESC LIMIT ?`),
+		tenantID, event, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanAudit(rows)
+}
+
 // ListAudit returns a tenant's audit events after sinceSeq (0 = all).
 func (s *Store) ListAudit(ctx context.Context, tenantID string, sinceSeq int64, limit int) ([]AuditRow, error) {
 	if limit <= 0 || limit > 1000 {
@@ -812,6 +827,10 @@ func (s *Store) ListAudit(ctx context.Context, tenantID string, sinceSeq int64, 
 	if err != nil {
 		return nil, err
 	}
+	return scanAudit(rows)
+}
+
+func scanAudit(rows *sql.Rows) ([]AuditRow, error) {
 	defer rows.Close()
 	var out []AuditRow
 	for rows.Next() {

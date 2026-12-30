@@ -11,6 +11,7 @@ import { SharedView } from './shared-view';
 import { RequestsView } from './requests-view';
 import { MembersView } from './members-view';
 import { KeyBanner } from './key-banner';
+import { KeyRenewalNotice } from './key-renewals';
 import { InsightsView } from './insights-view';
 import { GraphView } from './graph-view';
 import { SecurityView } from './security-view';
@@ -274,6 +275,7 @@ export function DriveApp() {
                 {/* Main */}
                 <main className="flex min-w-0 flex-1 flex-col" style={{ background: 'var(--drv-surface-2)' }}>
                     <KeyBanner />
+                    <KeyRenewalNotice key={`renewal-${tenant.id}`} session={session} tenantID={tenant.id} />
                     {view === 'files' ? (
                         <FileBrowser
                             key={tenant.id}
@@ -297,7 +299,7 @@ export function DriveApp() {
                     ) : view === 'app-folders' ? (
                         <AppFoldersView key={tenant.id} session={session} token={holderToken} />
                     ) : view === 'security' ? (
-                        <SecurityView onBack={() => leave(files())} />
+                        <SecurityView session={session} tenantID={tenant.id} onBack={() => leave(files())} />
                     ) : (
                         <MembersView session={session} tenant={tenant} mySub={me?.sub ?? ''} />
                     )}

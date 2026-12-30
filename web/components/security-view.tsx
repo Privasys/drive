@@ -1,6 +1,8 @@
 'use client';
 
 import { AttestationResultView, useAttestation } from '@privasys/attestation-view';
+import type { AppChannel } from '@privasys/auth';
+import { KeyRenewalList } from './key-renewals';
 import { useAuth } from '~/lib/privasys-auth';
 import { RUNTIME } from '~/lib/runtime-config';
 
@@ -14,7 +16,15 @@ const API_BASE = RUNTIME.apiBase;
 const APP_ID = RUNTIME.appId;
 const AS_VERIFY = 'https://as.privasys.org/verify-quote';
 
-export function SecurityView({ onBack }: { onBack?: () => void }) {
+export function SecurityView({
+    session,
+    tenantID,
+    onBack
+}: {
+    session: AppChannel;
+    tenantID: string;
+    onBack?: () => void;
+}) {
     const { token } = useAuth();
     const attestUrl = APP_ID ? `${API_BASE}/api/v1/apps/${APP_ID}/attest` : '';
     const [state, actions] = useAttestation({
@@ -61,6 +71,8 @@ export function SecurityView({ onBack }: { onBack?: () => void }) {
                         Verify it yourself — you don&apos;t have to trust the operator.
                     </p>
                 </header>
+
+                <KeyRenewalList session={session} tenantID={tenantID} />
 
                 {!attestUrl ? (
                     <div

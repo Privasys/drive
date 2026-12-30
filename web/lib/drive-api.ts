@@ -145,6 +145,22 @@ export function ensurePersonalTenant(session: AppChannel): Promise<Tenant> {
     return json<Tenant>(session, 'POST', '/v1/me/tenant');
 }
 
+/** A renewal of the drive's key by the operator, from the drive's history. */
+export interface KeyRenewal {
+    seq: number;
+    at: string;
+}
+
+/** The operator's renewals of the drive's key, newest first. */
+export async function listKeyRenewals(session: AppChannel, tenantID: string): Promise<KeyRenewal[]> {
+    const data = await json<{ audit: KeyRenewal[] }>(
+        session,
+        'GET',
+        `/v1/tenants/${tenantID}/audit?event=key_renewed_by_operator&limit=12`
+    );
+    return data.audit ?? [];
+}
+
 // ---- Workspaces (enterprise tenants) ---------------------------------
 
 export interface Member {

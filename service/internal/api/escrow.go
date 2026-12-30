@@ -9,6 +9,7 @@ import (
 
 	"github.com/Privasys/drive/service/internal/config"
 	"github.com/Privasys/drive/service/internal/crypto"
+	"github.com/Privasys/drive/service/internal/store"
 	"github.com/Privasys/drive/service/internal/vaultmek"
 )
 
@@ -137,7 +138,14 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p *Principa
 	}
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	rows, err := s.Store.ListAudit(r.Context(), tenantID, since, limit)
+	var rows []store.AuditRow
+	var err error
+	if event := r.URL.Query().Get("event"); event != "" {
+		// One kind of event, newest first.
+		rows, err = s.Store.LatestAudit(r.Context(), tenantID, event, limit)
+	} else {
+		rows, err = s.Store.ListAudit(r.Context(), tenantID, since, limit)
+	}
 	if err != nil {
 		writeStoreError(w, err)
 		return

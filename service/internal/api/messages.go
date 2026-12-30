@@ -17,7 +17,9 @@ import (
 // Wallet notifications use the platform's generic types:
 //   - a share request is an app form, which the sharer answers inside the
 //     wallet (formanswer.go receives the answer);
-//   - a decision is an app message of kind response, a link back in.
+//   - a decision is an app message of kind response, a link back in;
+//   - a key renewed by the operator is one of kind reminder, a link to the
+//     page that says so.
 //
 // Banner text is fixed by the IdP, and a form is built only from
 // components the wallet draws itself, so nothing Drive writes reaches Apple
@@ -137,4 +139,20 @@ func (s *Server) notifyShareRequest(ctx context.Context, g *grants.Grant, lr *st
 // notifyShareDecision tells the requester that the sharer decided.
 func (s *Server) notifyShareDecision(lr *store.LinkRequest, status string) {
 	s.Notifier().Fire(lr.RequesterSub, appMessage, responseMessage(lr, status))
+}
+
+// notifyKeyRenewed tells the tenant's owner that the operator renewed their
+// key. The banner is one of the platform's fixed texts (a reminder); it opens
+// the page that says what happened (security, web/components/key-renewals).
+func (s *Server) notifyKeyRenewed(ctx context.Context, tenantID string) {
+	owner, err := s.Store.SoleOwnerOf(ctx, tenantID)
+	if err != nil {
+		log.Printf("key renewal notice: %v", err)
+		return
+	}
+	s.Notifier().Fire(owner, appMessage, keyRenewedMessage(tenantID))
+}
+
+func keyRenewedMessage(tenantID string) map[string]any {
+	return map[string]any{"kind": "reminder", "path": "/#security/" + tenantID}
 }

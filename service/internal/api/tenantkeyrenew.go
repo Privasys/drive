@@ -216,5 +216,6 @@ func (s *Server) renewByOperator(ctx context.Context, item tenantKeyRenewItem, a
 		"Your key was renewed by the operator before it ended. It is the same key, under the same rules."); err != nil {
 		out.Error = "renewed, but the entry in the person's history could not be written: " + err.Error()
 	}
+	s.notifyKeyRenewed(ctx, item.TenantID)
 	return out
 }
