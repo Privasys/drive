@@ -25,6 +25,13 @@ const password = generateExportPassword(); // show it once; nobody can recover i
 const locked = await drive.exportZip(me.id, { password });
 ```
 
+## Changes
+
+- **0.4.0, breaking:** the second argument of `exportZip` is now
+  `{ password }` instead of a mode. `"ciphertext"` is gone (that archive
+  never held the files) and throws a `TypeError`; for the readable ZIP, pass
+  nothing instead of `"plaintext"`. New: `generateExportPassword()`.
+
 ## Scripts
 
 ```bash

@@ -50,6 +50,11 @@ func (q *exportRequest) check() error {
 	return nil
 }
 
+// handleExport answers a signed-in person only. The password and the files are
+// safe on the way because of that: the runtime removes every credential from a
+// request the gateway could read ("public"), so a signed-in one always ended
+// its TLS or its sealed session inside the enclave. Never open this route to a
+// caller without a session unless it checks X-Privasys-Transport itself.
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request, p *Principal) {
 	tenantID := r.PathValue("tenantID")
 	if !p.IsUser() || !s.canRead(r.Context(), tenantID, p.Sub) ||
