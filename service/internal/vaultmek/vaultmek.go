@@ -70,8 +70,9 @@ type Ref struct {
 	// RotatedAt is when this handle generation was created (unix seconds).
 	// Vault key records expire at a FIXED expires_at (90-day cap, 30-day
 	// default; nothing extends it), so the only renewal is re-creating the
-	// same material at the next handle generation (Regenerate). Zero marks
-	// a legacy ref from before rotation existed: due immediately.
+	// same material at the next handle generation (Regenerate). Zero means
+	// due immediately: a legacy ref from before rotation existed, or a
+	// generation that an earlier attempt had begun.
 	RotatedAt int64 `json:"rotated_at,omitempty"`
 	// Policy and PolicyVersion are the key's stored policy as its vaults
 	// last confirmed it (read back from every member after a create, an
@@ -288,8 +289,7 @@ func (c *Client) Provision(ctx context.Context, b Bundle) (Ref, error) {
 }
 
 // createShares Shamir-splits secret and creates one share per endpoint at
-// handle under the bundle's grant. Used by both Provision (fresh material)
-// and Regenerate (existing material at the next handle generation).
+// handle under the bundle's grant. Provision uses it, for fresh material.
 func (c *Client) createShares(ctx context.Context, b Bundle, handle string, secret []byte, threshold int) error {
 	shares, err := vsdk.ShamirSplit(secret, threshold, len(b.Endpoints))
 	if err != nil {
@@ -385,16 +385,16 @@ func (c *Client) Regenerate(ctx context.Context, ref Ref, b Bundle) (Ref, error)
 		AttToken: b.AttToken, Threshold: threshold, Audience: b.Audience, Issuer: b.Issuer,
 		RotatedAt: time.Now().Unix(),
 	}
-	if cerr := c.createShares(ctx, b, newHandle, mek, threshold); cerr != nil {
-		// An earlier attempt left this generation on some or all of the
-		// vaults with no local ref. It is finished and taken only as shares
-		// of the SAME key; the caller reads all of them back.
-		if !strings.Contains(strings.ToLower(cerr.Error()), "exist") {
-			return Ref{}, cerr
-		}
-		if ferr := c.finishShares(ctx, b, newRef, mek); ferr != nil {
-			return Ref{}, fmt.Errorf("%v (left by an earlier attempt: %w)", cerr, ferr)
-		}
+	found, err := c.finishShares(ctx, b, newRef, mek)
+	if err != nil {
+		return Ref{}, err
+	}
+	if found > 0 {
+		// An earlier attempt made some or all of this generation. Its shares
+		// expire from their own creation and carry that attempt's policy, so
+		// it is never dated as new: due again at once, the next sign-in makes
+		// a clean generation.
+		newRef.RotatedAt = 0
 	}
 	c.mu.Lock()
 	c.meks[newHandle] = mek

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -435,7 +436,8 @@ func TestMeasurementApprovalOnRearm(t *testing.T) {
 func TestTenantKeyRearmRotatesAgedKey(t *testing.T) {
 	mek := sha256.Sum256([]byte("vault-held-tenant-mek"))
 	fake := &fakeMEKs{mek: mek[:]}
-	ts := newFullServer(t, func(s *Server) { s.MEKs = fake })
+	var srv *Server
+	ts := newFullServer(t, func(s *Server) { s.MEKs, srv = fake, s })
 
 	_, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant", devAuth, "")
 	var tenant struct{ ID string }
@@ -467,12 +469,39 @@ func TestTenantKeyRearmRotatesAgedKey(t *testing.T) {
 		t.Fatalf("unexpected extra rotation: %v", fake.regenerated)
 	}
 
+	// Sign-ins at the same time on a key that is due renew it once.
+	// Each also writes its own token to the record, which must not put the
+	// earlier key back.
+	if _, err := srv.changeKeyRecord(context.Background(), tenant.ID, "", func(r *vaultmek.Ref) { r.RotatedAt = 0 }); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, fmt.Sprintf(`{"attestation_token":"t%d",%s}`, i, bundle))
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("sign-in %d: %d %s", i, resp.StatusCode, body)
+			}
+		}()
+	}
+	wg.Wait()
+	raw, err := srv.Store.TenantMekRef(context.Background(), tenant.ID)
+	if err != nil || len(fake.regenerated) != 2 || !strings.Contains(raw, "/mek/v3") {
+		t.Fatalf("sign-ins at the same time: %v, on record %s, %v", fake.regenerated, raw, err)
+	}
+	// What was read before the renewal is not written over it.
+	if _, err := srv.changeKeyRecord(context.Background(), tenant.ID, strings.TrimSuffix(fake.regenerated[1], "3")+"2", func(*vaultmek.Ref) {}); err == nil {
+		t.Fatal("a change meant for the earlier key was written")
+	}
+
 	// A constellation change triggers even on a fresh key.
 	moved := strings.Replace("{"+bundle+"}", `"mrenclave":"00"`, `"mrenclave":"11"`, 1)
 	resp, body = doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, moved)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"rotated":true`) ||
-		!strings.Contains(string(body), "mek/v3") {
-		t.Fatalf("constellation change must rotate to v3: %d %s", resp.StatusCode, body)
+		!strings.Contains(string(body), "mek/v4") {
+		t.Fatalf("constellation change must rotate to v4: %d %s", resp.StatusCode, body)
 	}
 
 	// A rotation failure is silent: the login still succeeds on the
@@ -481,8 +510,8 @@ func TestTenantKeyRearmRotatesAgedKey(t *testing.T) {
 	aged := strings.Replace(moved, `"mrenclave":"11"`, `"mrenclave":"22"`, 1)
 	resp, body = doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, aged)
 	if resp.StatusCode != http.StatusOK || strings.Contains(string(body), `"rotated"`) ||
-		!strings.Contains(string(body), "mek/v3") {
-		t.Fatalf("failed rotation must keep the login working on v3: %d %s", resp.StatusCode, body)
+		!strings.Contains(string(body), "mek/v4") {
+		t.Fatalf("failed rotation must keep the login working on v4: %d %s", resp.StatusCode, body)
 	}
 
 	// A grantless rearm (no bundle) never rotates.

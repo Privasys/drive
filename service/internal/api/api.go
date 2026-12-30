@@ -163,6 +163,10 @@ type Server struct {
 	rotationMu    sync.Mutex
 	rotationFails map[string]rotationFailure
 
+	// rotateMu allows one key rotation at a time per tenant
+	// (tenant → *sync.Mutex; maybeRotateTenantKey).
+	rotateMu sync.Map
+
 	// markerState is where the bucket's install mark stands
 	// (installmarker.go).
 	markerMu    sync.Mutex

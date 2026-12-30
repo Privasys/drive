@@ -107,12 +107,19 @@ func keyNotFound(err error) bool {
 	return errors.As(err, &ve) && strings.TrimSpace(ve.Message) == "key not found"
 }
 
-// finishShares completes a key that an earlier attempt created on some of its
-// vaults only (one was down, or Drive stopped): mek is known, so the missing
-// shares follow from it and the ones already there. Without this the handle
-// would stay half made, and the tenant's key could never be renewed again.
-// Shares already there are never replaced, and one that is not of mek stops it.
-func (c *Client) finishShares(ctx context.Context, b Bundle, ref Ref, mek []byte) error {
+// finishShares puts a share of mek on every vault of ref that holds none, and
+// returns how many already held one. An earlier attempt may have reached some
+// of the vaults only (one was down, or Drive stopped): mek is known, so the
+// missing shares follow from it and the ones already there. Without this the
+// handle would stay half made, and the tenant's key could never be renewed
+// again. Shares already there are never replaced, and one that is not of mek
+// stops it. It looks before it writes: a fresh split written next to older
+// shares would not fit them.
+//
+// The caller allows one attempt at a time per key. Two at once could each
+// write shares of a different split, which nothing here can repair; the read
+// back would refuse them.
+func (c *Client) finishShares(ctx context.Context, b Bundle, ref Ref, mek []byte) (int, error) {
 	answers := c.readAll(ctx, ref, b.AttToken)
 	var have []*vsdk.Share
 	var missing []string
@@ -123,19 +130,19 @@ func (c *Client) finishShares(ctx context.Context, b Bundle, ref Ref, mek []byte
 		case keyNotFound(a.err):
 			missing = append(missing, a.ep)
 		default:
-			return fmt.Errorf("vaultmek: %s: %s: %w", ref.Handle, a.ep, a.err)
+			return 0, fmt.Errorf("vaultmek: %s: %s: %w", ref.Handle, a.ep, a.err)
 		}
 	}
 	all, err := completeShares(mek, have, ref.needed(), len(ref.Endpoints))
 	if err != nil {
-		return fmt.Errorf("vaultmek: %s: %w", ref.Handle, err)
+		return 0, fmt.Errorf("vaultmek: %s: %w", ref.Handle, err)
 	}
 	if len(missing) == 0 {
-		return nil
+		return len(have), nil
 	}
 	renewal, err := c.renewalOf(ctx, b, mek)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	create := c.createShare
 	if c.shareCreator != nil {
@@ -143,11 +150,13 @@ func (c *Client) finishShares(ctx context.Context, b Bundle, ref Ref, mek []byte
 	}
 	for i, ep := range missing {
 		if err := create(ctx, b, ref.Handle, ep, all[len(have)+i], renewal); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	log.Printf("vaultmek: %s: %d missing shares of an interrupted creation added", ref.Handle, len(missing))
-	return nil
+	if len(have) > 0 {
+		log.Printf("vaultmek: %s: %d missing shares of an interrupted creation added", ref.Handle, len(missing))
+	}
+	return len(have), nil
 }
 
 // completeShares returns have followed by the shares that are missing to make

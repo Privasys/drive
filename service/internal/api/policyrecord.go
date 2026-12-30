@@ -74,13 +74,8 @@ func (s *Server) recordAllKeyPolicies(ctx context.Context) recordPass {
 			continue
 		}
 		// Write only onto the ref that was read: a re-key in between wins.
-		cur, cerr := s.Store.TenantMekRef(ctx, h.TenantID)
-		if cerr != nil || cur != h.MekRef {
-			pass.Failed = append(pass.Failed, short(h.TenantID))
-			continue
-		}
 		ref.Policy, ref.PolicyVersion = p, v
-		if serr := s.Store.SetTenantMekRef(ctx, h.TenantID, vaultmek.RefJSON(ref)); serr != nil {
+		if ok, serr := s.Store.ReplaceTenantMekRef(ctx, h.TenantID, h.MekRef, vaultmek.RefJSON(ref)); serr != nil || !ok {
 			pass.Failed = append(pass.Failed, short(h.TenantID))
 			continue
 		}

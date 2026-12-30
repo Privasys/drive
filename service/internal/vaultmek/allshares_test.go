@@ -15,6 +15,7 @@ import (
 type vaultSet struct {
 	shares map[string]*vsdk.Share // endpoint -> share of the new generation
 	down   map[string]bool
+	fails  map[string]bool // goes down between the look and the write
 }
 
 func (v *vaultSet) client(handle string, mek []byte) *Client {
@@ -29,7 +30,7 @@ func (v *vaultSet) client(handle string, mek []byte) *Client {
 		return nil, &vsdk.ErrVaultError{Message: "key not found"}
 	}
 	c.shareCreator = func(_ context.Context, _ Bundle, _, ep string, sh *vsdk.Share, _ *vsdk.Renewal) error {
-		if v.down[ep] {
+		if v.down[ep] || v.fails[ep] {
 			return errors.New("connection refused")
 		}
 		if v.shares[ep] != nil {
@@ -45,14 +46,19 @@ var fourEndpoints = []string{"v0", "v1", "v2", "v3"}
 
 const oldHandle, nextHandle = "apps.privasys.org/a/data/b/mek/v1", "apps.privasys.org/a/data/b/mek/v2"
 
-// A vault that is down while a key is renewed leaves a half-made generation.
-// The next attempt finishes it with shares of the same key.
+// Nothing is written while a vault is down. One that goes down during the
+// renewal leaves a half-made generation, and the next attempt finishes it with
+// shares of the same key.
 func TestRegenerateFinishesAnInterruptedCreation(t *testing.T) {
 	mek := bytes.Repeat([]byte{7}, 32)
 	b := Bundle{Grant: "g", Endpoints: fourEndpoints, Threshold: 2}
 	for i, dead := range fourEndpoints {
 		v := &vaultSet{shares: map[string]*vsdk.Share{}, down: map[string]bool{dead: true}}
 		c := v.client(oldHandle, mek)
+		if _, err := c.Regenerate(context.Background(), Ref{Handle: oldHandle}, b); err == nil || len(v.shares) != 0 {
+			t.Fatalf("%s down: %d shares made, %v", dead, len(v.shares), err)
+		}
+		v.down, v.fails = nil, map[string]bool{dead: true}
 		if _, err := c.Regenerate(context.Background(), Ref{Handle: oldHandle}, b); err == nil {
 			t.Fatalf("%s down: the key was renewed", dead)
 		}
@@ -60,12 +66,13 @@ func TestRegenerateFinishesAnInterruptedCreation(t *testing.T) {
 			t.Fatalf("%d shares were made, want %d", len(v.shares), i)
 		}
 		if i > 0 {
-			// Still down: nothing may be taken.
+			// Down again: nothing may be taken.
+			v.down = map[string]bool{dead: true}
 			if _, err := c.Regenerate(context.Background(), Ref{Handle: oldHandle}, b); err == nil {
 				t.Fatalf("%s still down: the key was renewed", dead)
 			}
 		}
-		v.down = nil
+		v.down, v.fails = nil, nil
 		first := v.shares["v0"]
 		ref, err := c.Regenerate(context.Background(), Ref{Handle: oldHandle}, b)
 		if err != nil || ref.Handle != nextHandle {
@@ -77,6 +84,41 @@ func TestRegenerateFinishesAnInterruptedCreation(t *testing.T) {
 		got, err := c.ReadVault(context.Background(), ref)
 		if err != nil || !bytes.Equal(got, mek) {
 			t.Errorf("%s back: read back: %v", dead, err)
+		}
+		// Shares from the earlier attempt are older than today.
+		if (ref.RotatedAt == 0) != (i > 0) {
+			t.Errorf("%s back: %d older shares, RotatedAt %d", dead, i, ref.RotatedAt)
+		}
+	}
+}
+
+// A generation an earlier attempt made, in part or whole, is due again at
+// once; the renewal after it is a clean one, with its date.
+func TestAFinishedGenerationIsRenewedOnceMore(t *testing.T) {
+	mek := bytes.Repeat([]byte{7}, 32)
+	_, own := splitKey(t, 7)
+	// The vaults in another order than the earlier attempt had them.
+	b := Bundle{Grant: "g", Endpoints: []string{"v3", "v0", "v1", "v2"}, Threshold: 2}
+	for name, shares := range map[string]map[string]*vsdk.Share{
+		"in part": {"v0": own[0], "v1": own[1]},
+		"whole":   {"v0": own[0], "v1": own[1], "v2": own[2], "v3": own[3]},
+	} {
+		v := &vaultSet{shares: shares}
+		c := v.client(oldHandle, mek)
+		ref, err := c.Regenerate(context.Background(), Ref{Handle: oldHandle}, b)
+		if err != nil || ref.RotatedAt != 0 {
+			t.Fatalf("%s: RotatedAt %d, %v; want due at once", name, ref.RotatedAt, err)
+		}
+		if _, err := c.ReadVault(context.Background(), ref); err != nil {
+			t.Errorf("%s: read back: %v", name, err)
+		}
+		v.shares = map[string]*vsdk.Share{} // nothing at the generation after
+		next, err := c.Regenerate(context.Background(), ref, b)
+		if err != nil || next.Handle == ref.Handle || next.RotatedAt == 0 {
+			t.Fatalf("%s: the renewal after it: %s, RotatedAt %d, %v", name, next.Handle, next.RotatedAt, err)
+		}
+		if got, err := c.ReadVault(context.Background(), next); err != nil || !bytes.Equal(got, mek) {
+			t.Errorf("%s: read back of the renewal: %v", name, err)
 		}
 	}
 }

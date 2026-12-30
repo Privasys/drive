@@ -281,17 +281,16 @@ func (s *Store) SwitchTenantKeys(ctx context.Context, tenantID, mekRef string, s
 	return TenantKeySwitchCounts{Nodes: len(nodes), Versions: swept}, nil
 }
 
-// SetTenantMekRef persists the tenant's vault MEK reference (JSON).
-func (s *Store) SetTenantMekRef(ctx context.Context, tenantID, ref string) error {
+// ReplaceTenantMekRef writes the tenant's vault MEK reference (JSON) over the
+// one that was read, and reports false when another is there by now.
+func (s *Store) ReplaceTenantMekRef(ctx context.Context, tenantID, read, ref string) (bool, error) {
 	res, err := s.DB.ExecContext(ctx, s.q(
-		`UPDATE tenants SET mek_ref = ? WHERE id = ?`), ref, tenantID)
+		`UPDATE tenants SET mek_ref = ? WHERE id = ? AND COALESCE(mek_ref, '') = ?`), ref, tenantID, read)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // TenantMekRef returns the tenant's persisted vault MEK reference, or

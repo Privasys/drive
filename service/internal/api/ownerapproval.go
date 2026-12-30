@@ -114,8 +114,9 @@ func (s *Server) recordKeyPolicy(ctx context.Context, tenantID string, force boo
 		log.Printf("tenantkey: the policy of %s could not be recorded: %v", ref.Handle, err)
 		return
 	}
-	ref.Policy, ref.PolicyVersion = p, v
-	if err := s.Store.SetTenantMekRef(ctx, tenantID, vaultmek.RefJSON(ref)); err != nil {
+	if _, err := s.changeKeyRecord(ctx, tenantID, ref.Handle, func(r *vaultmek.Ref) {
+		r.Policy, r.PolicyVersion = p, v
+	}); err != nil {
 		log.Printf("tenantkey: recording the policy of %s failed: %v", ref.Handle, err)
 	}
 }

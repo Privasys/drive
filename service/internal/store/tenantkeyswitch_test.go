@@ -116,7 +116,7 @@ func TestSwitchTenantKeysAtomicOnRevisionFailure(t *testing.T) {
 		if err := s.CreateTenant(ctx, tenant, "owner-sub"); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetTenantMekRef(ctx, tenant.ID, `{"handle":"h/v1"}`); err != nil {
+		if ok, err := s.ReplaceTenantMekRef(ctx, tenant.ID, "", `{"handle":"h/v1"}`); err != nil || !ok {
 			t.Fatal(err)
 		}
 		file := &Node{

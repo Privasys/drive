@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Privasys/drive/service/internal/config"
@@ -149,8 +150,8 @@ func (s *Server) rearmTenantKey(ctx context.Context, tenantID, existingRef, attT
 		return "", http.StatusInternalServerError, perr
 	}
 	if attToken != "" {
-		ref.AttToken = attToken
-		if err := s.Store.SetTenantMekRef(ctx, tenantID, vaultmek.RefJSON(ref)); err != nil {
+		// Onto the key now on record: it may have been renewed since.
+		if ref, err = s.changeKeyRecord(ctx, tenantID, "", func(r *vaultmek.Ref) { r.AttToken = attToken }); err != nil {
 			return "", http.StatusInternalServerError, err
 		}
 	}
@@ -163,18 +164,53 @@ func (s *Server) rearmTenantKey(ctx context.Context, tenantID, existingRef, attT
 	return ref.Handle, http.StatusOK, nil
 }
 
+// changeKeyRecord applies change to the tenant's key record as it stands now,
+// so that what was read a moment ago never puts an earlier key back. handle,
+// when given, is the key the change is about: another one on record is left
+// alone, and that is an error.
+func (s *Server) changeKeyRecord(ctx context.Context, tenantID, handle string, change func(*vaultmek.Ref)) (vaultmek.Ref, error) {
+	for range 5 {
+		cur, err := s.Store.TenantMekRef(ctx, tenantID)
+		if err != nil {
+			return vaultmek.Ref{}, err
+		}
+		ref, err := vaultmek.ParseRef(cur)
+		if err != nil {
+			return vaultmek.Ref{}, err
+		}
+		if handle != "" && ref.Handle != handle {
+			return vaultmek.Ref{}, fmt.Errorf("the tenant's key is no longer %s but %s", handle, ref.Handle)
+		}
+		change(&ref)
+		if ok, err := s.Store.ReplaceTenantMekRef(ctx, tenantID, cur, vaultmek.RefJSON(ref)); err != nil || ok {
+			return ref, err
+		}
+	}
+	return vaultmek.Ref{}, errors.New("the tenant's key record keeps changing")
+}
+
 // maybeRotateTenantKey opportunistically regenerates a tenant's vault key
 // at rearm (same material, next handle generation, the request's fresh
 // grant) when the current generation has aged past mekRotateAfter — or
 // when the bundle addresses a different constellation than the ref, so
 // the key rides off a retiring one before it strands. Best-effort: a
 // failure keeps the current ref and the login succeeds regardless; the
-// next login retries. A legacy ref (RotatedAt zero, minted before
-// rotation existed) is due immediately, which sweeps every existing
-// tenant onto the active constellation and the current 90-day policy at
-// their next login.
-func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID, existingRef string, req *tenantKeyRequest) (bool, string) {
+// next login retries. A ref with RotatedAt zero (minted before rotation
+// existed, or a generation finished after an interrupted attempt) is due
+// immediately, which moves the tenant onto the active constellation and the
+// current 90-day policy at their next login.
+func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID string, req *tenantKeyRequest) (bool, string) {
 	if req.Grant == "" || len(req.Constellation.Endpoints) == 0 {
+		return false, ""
+	}
+	// One at a time per tenant, and from the key now on record: another
+	// sign-in may have renewed it while this one waited.
+	muAny, _ := s.rotateMu.LoadOrStore(tenantID, &sync.Mutex{})
+	mu := muAny.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+	existingRef, err := s.Store.TenantMekRef(ctx, tenantID)
+	if err != nil {
 		return false, ""
 	}
 	ref, err := vaultmek.ParseRef(existingRef)
@@ -209,7 +245,7 @@ func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID, existingRef
 		s.noteRotation(tenantID, rerr)
 		return false, ""
 	}
-	if serr := s.Store.SetTenantMekRef(ctx, tenantID, vaultmek.RefJSON(newRef)); serr != nil {
+	if _, serr := s.changeKeyRecord(ctx, tenantID, ref.Handle, func(r *vaultmek.Ref) { *r = newRef }); serr != nil {
 		// The new generation exists on the vaults but the index still
 		// points at the old one; the old key stays valid, and the next
 		// login adopts the new generation (Regenerate verifies the
@@ -320,7 +356,7 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 		handle, status, rerr := s.rearmTenantKey(r.Context(), t.ID, existing, req.AttestationToken)
 		if rerr == nil {
 			resp := map[string]any{"status": "loaded", "handle": handle}
-			if rotated, newHandle := s.maybeRotateTenantKey(r.Context(), t.ID, existing, &req); rotated {
+			if rotated, newHandle := s.maybeRotateTenantKey(r.Context(), t.ID, &req); rotated {
 				resp["handle"] = newHandle
 				resp["rotated"] = true
 			}
@@ -429,7 +465,7 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 			resp := map[string]any{
 				"status": "loaded", "handle": handle, "measurement_approved": true,
 			}
-			if rotated, newHandle := s.maybeRotateTenantKey(r.Context(), t.ID, existing, &req); rotated {
+			if rotated, newHandle := s.maybeRotateTenantKey(r.Context(), t.ID, &req); rotated {
 				resp["handle"] = newHandle
 				resp["rotated"] = true
 			}
