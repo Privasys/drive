@@ -110,6 +110,8 @@ type Client struct {
 
 	// shareReader replaces readShare in tests.
 	shareReader func(ctx context.Context, ep string, ref Ref, attToken string) (*vsdk.Share, error)
+	// shareCreator replaces createShare in tests.
+	shareCreator func(ctx context.Context, b Bundle, handle, ep string, share *vsdk.Share, renewal *vsdk.Renewal) error
 
 	// fails paces retries of a failing key (by handle) and of a failing
 	// token refresh (key ""), see backoff.go; refreshMu lets one refresh
@@ -293,29 +295,48 @@ func (c *Client) createShares(ctx context.Context, b Bundle, handle string, secr
 	if err != nil {
 		return fmt.Errorf("vaultmek: split: %w", err)
 	}
-	var renewal *vsdk.Renewal
-	if b.CarryFrom != nil {
-		r, rerr := c.carriedRenewal(ctx, *b.CarryFrom, secret)
-		if rerr != nil {
-			return rerr
-		}
-		renewal = &r
+	renewal, err := c.renewalOf(ctx, b, secret)
+	if err != nil {
+		return err
+	}
+	create := c.createShare
+	if c.shareCreator != nil {
+		create = c.shareCreator
 	}
 	for i, ep := range b.Endpoints {
-		vc, derr := c.dial(ctx, ep, b.MrenclaveHex, b.AttServer, b.AttToken)
-		if derr != nil {
-			return fmt.Errorf("vaultmek: dial %s: %w", ep, derr)
+		if err := create(ctx, b, handle, ep, shares[i], renewal); err != nil {
+			return err
 		}
-		var cerr error
-		if renewal != nil {
-			_, cerr = vc.CreateKeyRenewal(ctx, handle, vsdk.ShareToBytes(shares[i]), b.Grant, *renewal)
-		} else {
-			_, cerr = vc.CreateKey(ctx, handle, vsdk.ShareToBytes(shares[i]), b.Grant)
-		}
-		vc.Close()
-		if cerr != nil {
-			return fmt.Errorf("vaultmek: create share on %s: %w", ep, cerr)
-		}
+	}
+	return nil
+}
+
+// renewalOf is what a key that carries another's policy is created with, or
+// nil for one that takes the grant's.
+func (c *Client) renewalOf(ctx context.Context, b Bundle, secret []byte) (*vsdk.Renewal, error) {
+	if b.CarryFrom == nil {
+		return nil, nil
+	}
+	r, err := c.carriedRenewal(ctx, *b.CarryFrom, secret)
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (c *Client) createShare(ctx context.Context, b Bundle, handle, ep string, share *vsdk.Share, renewal *vsdk.Renewal) error {
+	vc, err := c.dial(ctx, ep, b.MrenclaveHex, b.AttServer, b.AttToken)
+	if err != nil {
+		return fmt.Errorf("vaultmek: dial %s: %w", ep, err)
+	}
+	defer vc.Close()
+	if renewal != nil {
+		_, err = vc.CreateKeyRenewal(ctx, handle, vsdk.ShareToBytes(share), b.Grant, *renewal)
+	} else {
+		_, err = vc.CreateKey(ctx, handle, vsdk.ShareToBytes(share), b.Grant)
+	}
+	if err != nil {
+		return fmt.Errorf("vaultmek: create share on %s: %w", ep, err)
 	}
 	return nil
 }
@@ -365,19 +386,15 @@ func (c *Client) Regenerate(ctx context.Context, ref Ref, b Bundle) (Ref, error)
 		RotatedAt: time.Now().Unix(),
 	}
 	if cerr := c.createShares(ctx, b, newHandle, mek, threshold); cerr != nil {
-		// A crash after a previous full create but before the index commit
-		// leaves the new generation on the vaults with no local ref. Adopt
-		// it only if it reconstructs to the SAME material (a partial earlier
-		// create mixed with this attempt's shares would not).
-		if strings.Contains(strings.ToLower(cerr.Error()), "exist") {
-			if got, lerr := c.loadOnce(ctx, newRef, b.AttToken, nil); lerr == nil && subtle.ConstantTimeCompare(got, mek) == 1 {
-				c.mu.Lock()
-				c.meks[newHandle] = mek
-				c.mu.Unlock()
-				return c.withPolicy(ctx, newRef), nil
-			}
+		// An earlier attempt left this generation on some or all of the
+		// vaults with no local ref. It is finished and taken only as shares
+		// of the SAME key; the caller reads all of them back.
+		if !strings.Contains(strings.ToLower(cerr.Error()), "exist") {
+			return Ref{}, cerr
 		}
-		return Ref{}, cerr
+		if ferr := c.finishShares(ctx, b, newRef, mek); ferr != nil {
+			return Ref{}, fmt.Errorf("%v (left by an earlier attempt: %w)", cerr, ferr)
+		}
 	}
 	c.mu.Lock()
 	c.meks[newHandle] = mek
@@ -482,34 +499,46 @@ func (c *Client) load(ctx context.Context, ref Ref, fits func([]byte) bool) ([]b
 	return mek, nil
 }
 
-// ReadVault reads the key back from its vaults now, whatever this client holds
-// in memory: the proof, for an operator's check, that the vaults still serve
-// it. It neither uses nor fills the cache, and a failure does not delay the
-// tenant's own loads. A key that differs from the one held is an error.
+// ReadVault reads the key back from ALL its vaults now, whatever this client
+// holds in memory, and refuses it unless each gives a share of that one key: a
+// new key is relied on only after this. It neither uses nor fills the cache,
+// and a failure does not delay the tenant's own loads. A key that differs from
+// the one held is an error.
 func (c *Client) ReadVault(ctx context.Context, ref Ref) ([]byte, error) {
+	c.mu.RLock()
+	held := c.meks[ref.Handle]
+	c.mu.RUnlock()
+	var mek []byte
+	err := c.withFreshToken(ctx, ref, func(tok string) error {
+		var rerr error
+		mek, rerr = readBack(ref, c.readAll(ctx, ref, tok), held)
+		return rerr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return mek, nil
+}
+
+// withFreshToken runs do with the ref's token, and once more with a fresh one
+// when that fails for anything but a measurement change.
+func (c *Client) withFreshToken(ctx context.Context, ref Ref, do func(tok string) error) error {
 	tok := ref.AttToken
 	if ft := c.cachedFreshToken(time.Now().Unix()); ft != "" {
 		tok = ft
 	}
-	mek, err := c.loadOnce(ctx, ref, tok, nil)
-	if err != nil && !PrincipalMismatch(err) {
-		ft, rerr := c.refreshToken(ctx)
-		if rerr != nil {
-			err = fmt.Errorf("%v (token self-heal failed: %v)", err, rerr)
-		} else if ft != "" && ft != tok {
-			mek, err = c.loadOnce(ctx, ref, ft, nil)
-		}
+	err := do(tok)
+	if err == nil || PrincipalMismatch(err) {
+		return err
 	}
-	if err != nil {
-		return nil, err
+	ft, rerr := c.refreshToken(ctx)
+	if rerr != nil {
+		return fmt.Errorf("%w (token self-heal failed: %v)", err, rerr)
 	}
-	c.mu.RLock()
-	held, ok := c.meks[ref.Handle]
-	c.mu.RUnlock()
-	if ok && subtle.ConstantTimeCompare(held, mek) != 1 {
-		return nil, fmt.Errorf("vaultmek: the vaults' key at %s is not the one in use", ref.Handle)
+	if ft != "" && ft != tok {
+		return do(ft)
 	}
-	return mek, nil
+	return err
 }
 
 // VaultCheck is how a key's vaults answered when each was asked for its share.
@@ -519,32 +548,40 @@ type VaultCheck struct {
 	Needed   int `json:"needed"` // shares it takes to open the key
 }
 
-// CheckVaults reads the key back from its vaults (ReadVault) and then asks
-// every vault for its share, counting the different shares that fit the key. An
-// error means the key cannot be read back at all.
+// CheckVaults asks every vault for its share and counts the different ones that
+// fit the key held. Unlike ReadVault it reports a vault that is missing or
+// wrong as a lower count. An error means the key cannot be read back at all.
 func (c *Client) CheckVaults(ctx context.Context, ref Ref) (VaultCheck, error) {
-	chk := VaultCheck{Total: len(ref.Endpoints), Needed: ref.Threshold}
-	if chk.Needed <= 0 {
-		chk.Needed = (len(ref.Endpoints) + 1) / 2
-	}
-	mek, err := c.ReadVault(ctx, ref)
-	if err != nil {
-		return chk, err
-	}
-	tok := ref.AttToken
-	if ft := c.cachedFreshToken(time.Now().Unix()); ft != "" {
-		tok = ft
-	}
-	var shares []*vsdk.Share
-	for _, ep := range ref.Endpoints {
-		if sh, serr := c.readShare(ctx, ep, ref, tok); serr == nil {
-			shares = append(shares, sh)
-		} else {
-			log.Printf("vaultmek: check %s: %s: %v", ref.Handle, ep, serr)
+	chk := VaultCheck{Total: len(ref.Endpoints), Needed: ref.needed()}
+	c.mu.RLock()
+	held := c.meks[ref.Handle]
+	c.mu.RUnlock()
+	err := c.withFreshToken(ctx, ref, func(tok string) error {
+		var shares []*vsdk.Share
+		var lastErr error
+		for _, a := range c.readAll(ctx, ref, tok) {
+			if a.err != nil {
+				log.Printf("vaultmek: check %s: %s: %v", ref.Handle, a.ep, a.err)
+				if !PrincipalMismatch(lastErr) {
+					lastErr = a.err
+				}
+				continue
+			}
+			shares = append(shares, a.sh)
 		}
-	}
-	chk.Answered = fittingShares(shares, chk.Needed, mek)
-	return chk, nil
+		mek, _ := findKey(shares, chk.Needed, func(k []byte) bool {
+			return held == nil || subtle.ConstantTimeCompare(k, held) == 1
+		})
+		if mek == nil {
+			if distinct(shares) < chk.Needed {
+				return fmt.Errorf("vaultmek: only %d/%d shares recovered for %s: %w", distinct(shares), chk.Needed, ref.Handle, lastErr)
+			}
+			return fmt.Errorf("vaultmek: the vaults' key at %s is not the one in use", ref.Handle)
+		}
+		chk.Answered = fittingShares(shares, chk.Needed, mek)
+		return nil
+	})
+	return chk, err
 }
 
 // fittingShares counts the DIFFERENT shares that, with others, reconstruct

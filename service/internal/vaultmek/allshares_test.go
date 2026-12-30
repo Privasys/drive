@@ -1,0 +1,183 @@
+package vaultmek
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	vsdk "github.com/Privasys/enclave-vaults-client/go/vault"
+)
+
+// vaultSet is four vaults that keep the shares they are given.
+type vaultSet struct {
+	shares map[string]*vsdk.Share // endpoint -> share of the new generation
+	down   map[string]bool
+}
+
+func (v *vaultSet) client(handle string, mek []byte) *Client {
+	c := &Client{meks: map[string][]byte{handle: mek}}
+	c.shareReader = func(_ context.Context, ep string, _ Ref, _ string) (*vsdk.Share, error) {
+		if v.down[ep] {
+			return nil, errors.New("connection refused")
+		}
+		if sh := v.shares[ep]; sh != nil {
+			return sh, nil
+		}
+		return nil, &vsdk.ErrVaultError{Message: "key not found"}
+	}
+	c.shareCreator = func(_ context.Context, _ Bundle, _, ep string, sh *vsdk.Share, _ *vsdk.Renewal) error {
+		if v.down[ep] {
+			return errors.New("connection refused")
+		}
+		if v.shares[ep] != nil {
+			return errors.New("key already exists")
+		}
+		v.shares[ep] = sh
+		return nil
+	}
+	return c
+}
+
+var fourEndpoints = []string{"v0", "v1", "v2", "v3"}
+
+const oldHandle, nextHandle = "apps.privasys.org/a/data/b/mek/v1", "apps.privasys.org/a/data/b/mek/v2"
+
+// A vault that is down while a key is renewed leaves a half-made generation.
+// The next attempt finishes it with shares of the same key.
+func TestRegenerateFinishesAnInterruptedCreation(t *testing.T) {
+	mek := bytes.Repeat([]byte{7}, 32)
+	b := Bundle{Grant: "g", Endpoints: fourEndpoints, Threshold: 2}
+	for i, dead := range fourEndpoints {
+		v := &vaultSet{shares: map[string]*vsdk.Share{}, down: map[string]bool{dead: true}}
+		c := v.client(oldHandle, mek)
+		if _, err := c.Regenerate(context.Background(), Ref{Handle: oldHandle}, b); err == nil {
+			t.Fatalf("%s down: the key was renewed", dead)
+		}
+		if len(v.shares) != i {
+			t.Fatalf("%d shares were made, want %d", len(v.shares), i)
+		}
+		if i > 0 {
+			// Still down: nothing may be taken.
+			if _, err := c.Regenerate(context.Background(), Ref{Handle: oldHandle}, b); err == nil {
+				t.Fatalf("%s still down: the key was renewed", dead)
+			}
+		}
+		v.down = nil
+		first := v.shares["v0"]
+		ref, err := c.Regenerate(context.Background(), Ref{Handle: oldHandle}, b)
+		if err != nil || ref.Handle != nextHandle {
+			t.Fatalf("%s back: %v", dead, err)
+		}
+		if first != nil && v.shares["v0"] != first {
+			t.Error("a share already there was replaced")
+		}
+		got, err := c.ReadVault(context.Background(), ref)
+		if err != nil || !bytes.Equal(got, mek) {
+			t.Errorf("%s back: read back: %v", dead, err)
+		}
+	}
+}
+
+// What is at the next handle but is not the tenant's key is never taken.
+func TestRegenerateRefusesSharesOfAnotherKey(t *testing.T) {
+	mek := bytes.Repeat([]byte{7}, 32)
+	_, other := splitKey(t, 9)
+	_, own := splitKey(t, 7)
+	for name, shares := range map[string]map[string]*vsdk.Share{
+		"all another key":  {"v0": other[0], "v1": other[1], "v2": other[2], "v3": other[3]},
+		"half another key": {"v0": other[0], "v1": other[1]},
+		"one wrong":        {"v0": own[0], "v1": own[1], "v2": own[2], "v3": other[3]},
+		"one twice":        {"v0": own[0], "v1": own[0]},
+	} {
+		v := &vaultSet{shares: shares}
+		before := len(shares)
+		c := v.client(oldHandle, mek)
+		if _, err := c.Regenerate(context.Background(), Ref{Handle: oldHandle}, Bundle{Grant: "g", Endpoints: fourEndpoints, Threshold: 2}); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+		if _, held := c.meks[nextHandle]; held || len(v.shares) != before {
+			t.Errorf("%s: something was kept or written", name)
+		}
+	}
+}
+
+func TestReadVaultNeedsAShareOfTheKeyFromEveryVault(t *testing.T) {
+	key, ok := splitKey(t, 7)
+	_, bad := splitKey(t, 9)
+	refused := errors.New("caller is not in policy.principals")
+	check := func(name string, set []*vsdk.Share, held []byte, wantErr string) {
+		t.Helper()
+		c, ref := fourVaults(set, refused)
+		if held != nil {
+			c.meks[ref.Handle] = held
+		}
+		got, err := c.ReadVault(context.Background(), ref)
+		if wantErr == "" {
+			if err != nil || !bytes.Equal(got, key) {
+				t.Errorf("%s: %v", name, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("%s: %v, want %q", name, err, wantErr)
+		}
+	}
+	for _, held := range [][]byte{nil, key} {
+		check("all four", ok, held, "")
+		for i := range ok {
+			set := append([]*vsdk.Share(nil), ok...)
+			set[i] = nil
+			check(fmt.Sprintf("v%d refuses", i), set, held, fmt.Sprintf("v%d gives no share back: caller is not in policy.principals", i))
+			set[i] = bad[i]
+			check(fmt.Sprintf("v%d is wrong", i), set, held, "vault")
+			set[i] = ok[(i+1)%4]
+			check(fmt.Sprintf("v%d copies another", i), set, held, "same share as another vault")
+		}
+	}
+	check("a whole other key", bad, key, "not the one in use")
+}
+
+// Whatever is there already, the finished set is one key: any two (or three)
+// of its shares give it.
+func TestCompleteSharesGivesOneKey(t *testing.T) {
+	mek := bytes.Repeat([]byte{7}, 32)
+	for _, needed := range []int{2, 3} {
+		split, err := vsdk.ShamirSplit(mek, needed, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for mask := 0; mask < 1<<5; mask++ {
+			var have []*vsdk.Share
+			for i, s := range split {
+				if mask&(1<<i) != 0 {
+					have = append(have, s)
+				}
+			}
+			all, err := completeShares(mek, have, needed, 5)
+			if err != nil || len(all) != 5 {
+				t.Fatalf("needed %d, have %05b: %d shares, %v", needed, mask, len(all), err)
+			}
+			if got := fittingShares(all, needed, mek); got != 5 {
+				t.Errorf("needed %d, have %05b: %d of 5 are shares of the key", needed, mask, got)
+			}
+			for i, s := range have {
+				if all[i] != s {
+					t.Fatal("a share already there was changed")
+				}
+			}
+		}
+	}
+}
+
+// One good share, one wrong, two vaults that refuse the measurement: approving
+// it gives the shares that are missing, so the refusal is reported.
+func TestARefusedMeasurementIsReportedWhenNothingFits(t *testing.T) {
+	key, ok := splitKey(t, 7)
+	_, bad := splitKey(t, 9)
+	c, ref := fourVaults([]*vsdk.Share{ok[0], bad[1], nil, nil}, errors.New("caller is not in policy.principals"))
+	_, err := c.LoadFitting(context.Background(), ref, func(m []byte) bool { return bytes.Equal(m, key) })
+	if !errors.Is(err, ErrKeyDoesNotFit) || !PrincipalMismatch(err) {
+		t.Fatalf("got %v", err)
+	}
+}

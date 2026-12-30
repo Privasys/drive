@@ -302,7 +302,14 @@ func (s *Server) executeRecovery(ctx context.Context, rec *store.Recovery) (stri
 	if err != nil {
 		return "", fmt.Errorf("escrow wrap corrupt: %w", err)
 	}
-	orgMEK, err := s.loadOrgMEK(ctx)
+	orgMEK, err := s.loadOrgMEK(ctx, func(orgMEK []byte) bool {
+		key, derr := crypto.DeriveDEK(orgMEK, "escrow/"+rec.TenantID)
+		if derr != nil {
+			return false
+		}
+		_, uerr := crypto.UnwrapKey(key, wrap)
+		return uerr == nil
+	})
 	if err != nil {
 		return "", fmt.Errorf("MEK_org unavailable: %w", err)
 	}

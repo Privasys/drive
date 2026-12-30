@@ -24,8 +24,8 @@ type MEKProvider interface {
 	// LoadFitting is Load for a key in use: it is accepted only when fits
 	// says it opens the tenant's content (tenantkeyfit.go).
 	LoadFitting(ctx context.Context, ref vaultmek.Ref, fits func(mek []byte) bool) ([]byte, error)
-	// ReadVault reads the key from its vaults even when it is held in memory,
-	// and refuses one that differs from the key held. Every new key is read
+	// ReadVault reads the key from ALL its vaults even when it is held in
+	// memory, and refuses it unless each holds a share of the key held. Every new key is read
 	// this way before anything is committed to it: Load would answer with the
 	// copy its creation left behind.
 	ReadVault(ctx context.Context, ref vaultmek.Ref) ([]byte, error)

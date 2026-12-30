@@ -99,6 +99,11 @@ wait:
 		if distinct(shares) < needed {
 			return nil, fmt.Errorf("vaultmek: only %d/%d shares recovered for %s: %v", distinct(shares), needed, ref.Handle, lastErr)
 		}
+		if PrincipalMismatch(lastErr) {
+			// Approving the measurement gives the shares that are missing, so
+			// the owner has to hear of it.
+			return nil, fmt.Errorf("%w (%s, %d of %d vaults answered): %w", ErrKeyDoesNotFit, ref.Handle, len(got), len(ref.Endpoints), lastErr)
+		}
 		return nil, fmt.Errorf("%w (%s, %d of %d vaults answered)", ErrKeyDoesNotFit, ref.Handle, len(got), len(ref.Endpoints))
 	}
 	_, good := findKey(shares, needed, func(k []byte) bool { return subtle.ConstantTimeCompare(k, mek) == 1 })

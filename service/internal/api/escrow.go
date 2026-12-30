@@ -19,7 +19,11 @@ var _ = context.Background
 // key) in-enclave from the configured vault reference. MEK_org is a
 // RawShare; the attested build holds ExportKey and reconstructs it, and
 // the vault releases the shares only to the promoted measurement.
-func (s *Server) loadOrgMEK(ctx context.Context) ([]byte, error) {
+//
+// fits says whether a key opens what it is loaded for (a stored wrap). With
+// nil the key is about to PROTECT something, so all its vaults have to agree
+// on it: a tenant key wrapped under a wrong MEK_org could not be recovered.
+func (s *Server) loadOrgMEK(ctx context.Context, fits func(orgMEK []byte) bool) ([]byte, error) {
 	cfg := s.CurrentConfig()
 	if cfg == nil || cfg.Mode != config.ModeEscrowed || cfg.OrgMEKRef == "" {
 		return nil, errors.New("not an escrowed instance")
@@ -31,7 +35,10 @@ func (s *Server) loadOrgMEK(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.MEKs.Load(ctx, ref)
+	if fits == nil {
+		return s.MEKs.ReadVault(ctx, ref)
+	}
+	return s.MEKs.LoadFitting(ctx, ref, fits)
 }
 
 // escrowWrapTenant escrow-wraps a tenant's MEK under MEK_org and stores
@@ -40,7 +47,7 @@ func (s *Server) loadOrgMEK(ctx context.Context) ([]byte, error) {
 // a compromise of the wrap alone reveals nothing without MEK_org, which
 // is released only to the promoted build.
 func (s *Server) escrowWrapTenant(ctx context.Context, tenantID string, tenantMEK []byte, actor string) error {
-	orgMEK, err := s.loadOrgMEK(ctx)
+	orgMEK, err := s.loadOrgMEK(ctx, nil)
 	if err != nil {
 		return err
 	}
