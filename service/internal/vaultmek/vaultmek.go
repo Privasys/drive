@@ -383,7 +383,8 @@ func (c *Client) Regenerate(ctx context.Context, ref Ref, b Bundle) (Ref, error)
 		RotatedAt: time.Now().Unix(),
 	}
 	// The next generation, or a later one when what an earlier attempt left
-	// there does not fit the key: it would block every renewal until it expires.
+	// there does not fit the key, or was deleted: it would block every renewal
+	// until it expires.
 	// Bounded, so that sign-ins which keep failing after the write do not
 	// fill the vaults with generations.
 	var found int

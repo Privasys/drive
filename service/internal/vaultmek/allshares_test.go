@@ -172,7 +172,7 @@ func (g *genSet) client(mek []byte) *Client {
 	return c
 }
 
-// A generation whose shares do not fit the key is passed over, untouched: the renewal
+// A generation whose shares do not fit the key, or that was deleted, is passed over, untouched: the renewal
 // goes to the one after it, dated as new.
 func TestRegeneratePassesOverABlockedGeneration(t *testing.T) {
 	mek := bytes.Repeat([]byte{7}, 32)
@@ -190,7 +190,9 @@ func TestRegeneratePassesOverABlockedGeneration(t *testing.T) {
 		"half another key":     {shares: other[:2], want: base + "3"},
 		"one wrong":            {shares: []*vsdk.Share{own[0], own[1], own[2], other[3]}, want: base + "3"},
 		"one twice":            {shares: []*vsdk.Share{own[0], own[0]}, want: base + "3"},
-		"deleted":              {says: said("key deleted at 1 (DeleteKey)")},
+		"deleted":              {says: said("key deleted at 1 (delete)"), want: base + "3"},
+		"deleted, others fit":  {shares: []*vsdk.Share{own[0], nil, own[2], own[3]}, says: said("key deleted at 1 (delete)"), want: base + "3"},
+		"deleted, not a vault": {says: errors.New("key deleted at 1 (delete)")},
 		"expired":              {says: said("key has expired")},
 		"closed to this build": {says: said("caller is not in policy.principals (x)")},
 		"a vault is down":      {says: errors.New("connection refused")},
@@ -227,9 +229,21 @@ func TestRegeneratePassesOverABlockedGeneration(t *testing.T) {
 		}
 	}
 
-	// It does not go on for ever.
+	// Deleted on one vault, no definite answer from another.
+	for _, m := range []error{errors.New("connection refused"), said("key has expired"), said("caller is not in policy.principals")} {
+		g := &genSet{shares: map[string]*vsdk.Share{}, says: map[string]error{base + "2 v0": said("key deleted at 1 (delete)"), base + "2 v3": m}}
+		if _, err := g.client(mek).Regenerate(context.Background(), Ref{Handle: oldHandle}, b); err == nil || len(g.shares) != 0 {
+			t.Errorf("deleted on one, %v on another: %v, %d shares written", m, err, len(g.shares))
+		}
+	}
+
+	// It does not go on for ever, whatever blocks it.
 	g := &genSet{shares: map[string]*vsdk.Share{}, says: map[string]error{}}
 	for v := 2; v <= maxBlockedGenerations+2; v++ {
+		if v%2 == 0 {
+			g.says[fmt.Sprintf("%s%d v0", base, v)] = said("key deleted at 1 (delete)")
+			continue
+		}
 		g.shares[fmt.Sprintf("%s%d v0", base, v)] = other[0]
 		g.shares[fmt.Sprintf("%s%d v1", base, v)] = other[1]
 	}

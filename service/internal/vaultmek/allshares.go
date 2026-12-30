@@ -112,9 +112,20 @@ func keyNotFound(err error) bool {
 	return errors.As(err, &ve) && strings.TrimSpace(ve.Message) == vaultKeyNotFound
 }
 
+// vaultKeyDeleted begins the vault's answer, to a key's own principals only,
+// for a deleted key. The vault takes nothing at that handle before the key's
+// original expiry.
+const vaultKeyDeleted = "key deleted at "
+
+// keyDeleted reports the vault's own answer that the key there was deleted.
+func keyDeleted(err error) bool {
+	var ve *vsdk.ErrVaultError
+	return errors.As(err, &ve) && strings.HasPrefix(ve.Message, vaultKeyDeleted)
+}
+
 // errGenerationBlocked marks a generation no renewal can use: shares were read
-// there that do not fit the key. A vault's error, or its silence, is never
-// taken for that.
+// there that do not fit the key, or a vault says that its key there was deleted.
+// Any other error of a vault, or its silence, is never taken for that.
 var errGenerationBlocked = errors.New("this generation cannot be used")
 
 // maxBlockedGenerations is how many such generations one renewal passes over.
@@ -136,16 +147,22 @@ func (c *Client) finishShares(ctx context.Context, b Bundle, ref Ref, mek []byte
 	answers := c.readAll(ctx, ref, b.AttToken)
 	var have []*vsdk.Share
 	var missing []string
+	deleted := ""
 	for _, a := range answers {
 		switch {
 		case a.err == nil:
 			have = append(have, a.sh)
 		case keyNotFound(a.err):
 			missing = append(missing, a.ep)
+		case keyDeleted(a.err):
+			deleted = a.ep
 		default:
-			// A vault that gives no answer decides nothing.
+			// Without a definite answer from every vault nothing is decided.
 			return 0, fmt.Errorf("vaultmek: %s: %s: %w", ref.Handle, a.ep, a.err)
 		}
+	}
+	if deleted != "" {
+		return 0, fmt.Errorf("vaultmek: %s: %w: deleted on %s", ref.Handle, errGenerationBlocked, deleted)
 	}
 	all, err := completeShares(mek, have, ref.needed(), len(ref.Endpoints))
 	if err != nil {
