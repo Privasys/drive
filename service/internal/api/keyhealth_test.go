@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -65,6 +66,17 @@ func TestKeyHealthSaysOneWord(t *testing.T) {
 	expect("past its end", http.StatusOK, "attention")
 	set(vaultmek.RefJSON(vaultmek.Ref{Handle: sweepOldHandle, Endpoints: []string{"v0"}}))
 	expect("age not known", http.StatusOK, "attention")
+
+	// A renewal that fails is not left until the last month.
+	srv.noteRotation(tenantID, errors.New("a vault is down"))
+	set(aged(39 * day))
+	expect("a failed renewal, just due", http.StatusOK, "ok")
+	set(aged(41 * day))
+	expect("a failed renewal, long due", http.StatusOK, "attention")
+	srv.noteRotation(tenantID, nil)
+	expect("long due, nothing failed", http.StatusOK, "ok")
+	set(aged(100 * day))
+	expect("past its end again", http.StatusOK, "attention")
 
 	// The answer is kept for a while.
 	set(aged(0))

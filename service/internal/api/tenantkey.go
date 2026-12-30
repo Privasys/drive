@@ -223,6 +223,16 @@ func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID string, req 
 	return true, to
 }
 
+// tenantKeyDue reports whether the tenant's key is due for renewal.
+func (s *Server) tenantKeyDue(ctx context.Context, tenantID string) bool {
+	raw, err := s.Store.TenantMekRef(ctx, tenantID)
+	if err != nil {
+		return false
+	}
+	ref, err := vaultmek.ParseRef(raw)
+	return err == nil && olderThan(ref, mekRotateAfter)
+}
+
 // keyAlreadyThere reports whether a key was not made because its handle is
 // taken, on a group that was accepted: the Ref that Provision returned with it
 // is that key's.
@@ -344,6 +354,10 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 			if rotated, newHandle := s.maybeRotateTenantKey(r.Context(), t.ID, &req); rotated {
 				resp["handle"] = newHandle
 				resp["rotated"] = true
+			} else if s.tenantKeyDue(r.Context(), t.ID) {
+				// A renewal needs a grant: a client that sent none fetches
+				// one and asks again.
+				resp["renewal_due"] = true
 			}
 			writeJSON(w, http.StatusOK, resp)
 			return

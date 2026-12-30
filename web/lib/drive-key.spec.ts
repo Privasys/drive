@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppChannel } from '@privasys/auth';
-import { ApprovalCancelled, approvalRequest, approveKey, checkKey, keyAware } from './drive-key';
+import { ApprovalCancelled, approvalRequest, approveKey, checkKey, keyAware, renewKey } from './drive-key';
 
 const APP = 'cf7a0d58-5468-4168-84c3-41ebe0ce4025';
 const HEX = APP.replaceAll('-', '');
@@ -77,8 +77,29 @@ describe('checkKey', () => {
         [400, 'grant, handle and constellation.endpoints are required', 'unknown']
     ])('%s %j is %s', async (status, body, want) => {
         const { ch, sent } = channel(() => [status as number, body]);
-        expect(await checkKey(ch)).toBe(want);
+        expect(await checkKey(ch)).toEqual({ state: want, due: false });
         expect(sent).toEqual([{}]);
+    });
+    it('says when the key is due for renewal', async () => {
+        const { ch } = channel(() => [200, { status: 'loaded', renewal_due: true }]);
+        expect(await checkKey(ch)).toEqual({ state: 'open', due: true });
+    });
+});
+
+describe('renewKey', () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const platform = { api: 'https://api', appId: APP, audience: 'privasys-platform', token: async () => 'platform-token' };
+    it('hands Drive the grant whole, and never the session token', async () => {
+        vi.stubGlobal('fetch', async () => Response.json({ grant: 'g', handle_hint: 'h', lost_endpoints: ['v3'] }));
+        const { ch, sent } = channel(() => [200, { status: 'loaded', rotated: true }]);
+        await renewKey(ch, platform);
+        expect(sent).toEqual([{ grant: 'g', handle_hint: 'h', handle: 'h', lost_endpoints: ['v3'] }]);
+    });
+    it('sends Drive nothing without a grant', async () => {
+        vi.stubGlobal('fetch', async () => new Response('no', { status: 503 }));
+        const { ch, sent } = channel(() => [200, {}]);
+        await expect(renewKey(ch, platform)).rejects.toThrow();
+        expect(sent).toEqual([]);
     });
 });
 

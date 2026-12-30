@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Privasys/drive/service/internal/config"
+	"github.com/Privasys/drive/service/internal/store"
 	"github.com/Privasys/drive/service/internal/vaultmek"
 )
 
@@ -16,6 +17,10 @@ import (
 // is due for renewal 30 days after it was made, so by then its owner has not
 // signed in for a month, or their renewals fail.
 const keyAttentionBefore = 30 * 24 * time.Hour
+
+// keyFailingAfter is the age from which a failed renewal starts the alarm at
+// once: ten days after the key was due, so that one bad day does not.
+const keyFailingAfter = mekRotateAfter + 10*24*time.Hour
 
 // keyHealthEvery is how long an answer is kept: the route takes no
 // credential, so it must not be a way to load the database.
@@ -59,7 +64,7 @@ func (s *Server) handleKeyHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 // keysNeedAttention reports whether a key has fewer than keyAttentionBefore
-// left, or is of unknown age.
+// left, is of unknown age, or is well past due and its last renewal failed.
 func (s *Server) keysNeedAttention(ctx context.Context) (bool, error) {
 	cfg := s.CurrentConfig()
 	if s.Store == nil || cfg == nil {
@@ -69,18 +74,18 @@ func (s *Server) keysNeedAttention(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	refs := make([]string, 0, len(holders)+1)
-	for _, h := range holders {
-		refs = append(refs, h.MekRef)
-	}
 	if cfg.Mode == config.ModeEscrowed && cfg.OrgMEKRef != "" {
-		refs = append(refs, cfg.OrgMEKRef)
+		holders = append(holders, store.TenantMekRefRow{MekRef: cfg.OrgMEKRef})
 	}
+	failed := s.rotationFailures()
 	attention := false
-	for _, raw := range refs {
-		ref, err := vaultmek.ParseRef(raw)
+	for _, h := range holders {
+		ref, err := vaultmek.ParseRef(h.MekRef)
 		if err != nil {
 			return false, errors.New("a key record cannot be read")
+		}
+		if _, fails := failed[short(h.TenantID)]; fails && h.TenantID != "" && olderThan(ref, keyFailingAfter) {
+			attention = true
 		}
 		if ref.RotatedAt == 0 || time.Until(time.Unix(ref.RotatedAt, 0).Add(mekLifetime)) < keyAttentionBefore {
 			attention = true

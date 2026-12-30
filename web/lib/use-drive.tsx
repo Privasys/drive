@@ -23,7 +23,7 @@ import {
 import type { AppChannel } from '@privasys/auth';
 import { useAuth } from './privasys-auth';
 import { withRequest } from './channel';
-import { ApprovalCancelled, ApprovalError, approveKey, checkKey, keyAware, type KeyState } from './drive-key';
+import { ApprovalCancelled, ApprovalError, approveKey, checkKey, keyAware, renewKey, type KeyPlatform, type KeyState } from './drive-key';
 import { isLinkPage } from './link-page';
 import { IDP_ORIGIN, PLATFORM_AUDIENCE_DEFAULT } from './runtime-config';
 import {
@@ -63,6 +63,15 @@ export const DIRECT_SIGN_IN_REFUSED = 'Your sign-in is not valid for Drive. Sign
 // The audience of a direct channel's token: this app.
 const DRIVE_AUDIENCE = RUNTIME.appId ? `app:${RUNTIME.appId.replace(/-/g, '')}` : undefined;
 
+/** Where the person's key is looked after, and with whose session. */
+const keyPlatform = (auth: ReturnType<typeof useAuth>): KeyPlatform => ({
+    api: RUNTIME.apiBase,
+    appId: RUNTIME.appId,
+    audience: RUNTIME.audience || PLATFORM_AUDIENCE_DEFAULT,
+    token: () => auth.token(),
+    ownSubjects: RUNTIME.ownSubjects,
+    idp: IDP_ORIGIN
+});
 
 // refusalAware names the runtime's refusal of a direct sign-in: it refused the
 // sign-in itself, not Drive a request, and retrying sends the same token, so
@@ -258,7 +267,11 @@ export function DriveProvider({ children }: { children: ReactNode }) {
         ownDrive.current = meRes.guest ? undefined : own?.id;
         if (ownDrive.current && !isLinkPage()) {
             checkKey(ch)
-                .then((s) => setKeyState((was) => (s === 'unknown' ? was : s)))
+                .then(({ state, due }) => {
+                    setKeyState((was) => (state === 'unknown' ? was : state));
+                    // In the background: the key they have still opens.
+                    if (due) return renewKey(ch, keyPlatform(auth));
+                })
                 .catch(() => undefined);
         }
         // Default the active tenant to the personal drive, keeping a
@@ -413,14 +426,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
         setKeyError(null);
         approveKey(
             session,
-            {
-                api: RUNTIME.apiBase,
-                appId: RUNTIME.appId,
-                audience: RUNTIME.audience || PLATFORM_AUDIENCE_DEFAULT,
-                token: () => auth.token(),
-                ownSubjects: RUNTIME.ownSubjects,
-                idp: IDP_ORIGIN
-            },
+            keyPlatform(auth),
             auth.approve
         )
             .then(() => {
@@ -441,7 +447,7 @@ export function DriveProvider({ children }: { children: ReactNode }) {
         const look = () => {
             if (document.visibilityState !== 'visible') return;
             checkKey(session)
-                .then((s) => s === 'open' && keyOpened())
+                .then((s) => s.state === 'open' && keyOpened())
                 .catch(() => undefined);
         };
         document.addEventListener('visibilitychange', look);

@@ -173,18 +173,27 @@ function keyStateOf(res: AppResponse): KeyState {
     return 'unknown';
 }
 
-/** Ask Drive whether the person's key opens. Sends no approval. */
-export async function checkKey(channel: AppChannel): Promise<KeyState> {
-    return keyStateOf(await timed(channel, 'POST', KEY_PATH, {}));
+/** Ask Drive whether the person's key opens, and whether it is due for
+ * renewal. Sends no approval. */
+export async function checkKey(channel: AppChannel): Promise<{ state: KeyState; due: boolean }> {
+    const res = await timed(channel, 'POST', KEY_PATH, {});
+    const state = keyStateOf(res);
+    let due = false;
+    if (state === 'open') {
+        try {
+            due = (JSON.parse(textOf(res)) as { renewal_due?: unknown }).renewal_due === true;
+        } catch {
+            due = false;
+        }
+    }
+    return { state, due };
 }
 
 /**
- * Have the person approve Drive for their key, and open it. Resolves when the
- * key opens; throws an ApprovalError with what to tell them otherwise.
+ * What a new generation of the person's key is made with: the platform's
+ * grant, and which vaults it is made on.
  */
-export async function approveKey(channel: AppChannel, platform: KeyPlatform, approve: Approver): Promise<void> {
-    // What the key's rules should become: the platform says which build and
-    // machine this Drive now runs on.
+async function keyGrant(platform: KeyPlatform): Promise<Obj> {
     const granted = await fetch(`${platform.api}/api/v1/apps/${platform.appId}/data-keys/grant`, {
         method: 'POST',
         cache: 'no-store',
@@ -201,7 +210,27 @@ export async function approveKey(channel: AppChannel, platform: KeyPlatform, app
     });
     if (!granted.ok) throw new ApprovalError('The platform did not describe the updated Drive. Try again in a moment.');
     const grant = (await granted.json()) as Obj;
-    const bundle: Obj = { ...grant, handle: grant.handle_hint };
+    return { ...grant, handle: grant.handle_hint };
+}
+
+/**
+ * Renew a key that is due, before it ends. The person has nothing to do: it
+ * stays the same key with the same rules. If it fails they keep the key they
+ * have, and the next visit tries again.
+ */
+export async function renewKey(channel: AppChannel, platform: KeyPlatform): Promise<void> {
+    // Written to every vault and read back, which can outlast an ordinary request.
+    await timed(channel, 'POST', KEY_PATH, await keyGrant(platform), 120_000);
+}
+
+/**
+ * Have the person approve Drive for their key, and open it. Resolves when the
+ * key opens; throws an ApprovalError with what to tell them otherwise.
+ */
+export async function approveKey(channel: AppChannel, platform: KeyPlatform, approve: Approver): Promise<void> {
+    // What the key's rules should become: the platform says which build and
+    // machine this Drive now runs on.
+    const bundle = await keyGrant(platform);
 
     // Drive puts it against the key's present rules, or finds the key opens.
     let asked = await timed(channel, 'POST', KEY_PATH, bundle);

@@ -347,3 +347,40 @@ func TestARenewalKeepsThePolicyAndLeavesLostVaultsOut(t *testing.T) {
 		}
 	}
 }
+
+// Drive tells a client that brought no grant that the key is due; one that
+// brings a grant has it renewed, and is not told again.
+func TestAClientIsToldThatTheKeyIsDue(t *testing.T) {
+	ts, srv := newTestServer(t)
+	base := newPerHandleMEKs()
+	mek := base.seed(sweepOldHandle)
+	fake := &renewMEKs{recorderMEKs: &recorderMEKs{perHandleMEKs: base}}
+	srv.MEKs = fake
+	tenantID := createTenantForSweep(t, ts)
+	ref := vaultmek.Ref{Handle: sweepOldHandle, Endpoints: []string{"v:1", "v:2", "v:3"}, MrenclaveHex: "00", Threshold: 2,
+		RotatedAt: time.Now().Unix()}
+	if _, err := srv.switchTenantMEK(context.Background(), tenantID, srv.MEK, mek, ref); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(name, body string, due bool, handle string) {
+		t.Helper()
+		resp, b := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, body)
+		if resp.StatusCode != http.StatusOK || strings.Contains(string(b), `"renewal_due":true`) != due || !strings.Contains(string(b), handle) {
+			t.Errorf("%s: %d %s, want due %t on %s", name, resp.StatusCode, b, due, handle)
+		}
+	}
+	const grant = `{"grant":"g","constellation":{"endpoints":["v:1","v:2","v:3"],"mrenclave":"00","threshold":2}}`
+	expect("a fresh key", `{}`, false, sweepOldHandle)
+	if _, err := srv.changeKeyRecord(context.Background(), tenantID, "", func(r *vaultmek.Ref) error {
+		r.RotatedAt = time.Now().Add(-31 * 24 * time.Hour).Unix()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expect("a due key", `{}`, true, sweepOldHandle)
+	fake.err = errors.New("a vault is down")
+	expect("a renewal that fails", grant, true, sweepOldHandle)
+	fake.err = nil
+	expect("a renewal", grant, false, sweepNewHandle)
+	expect("renewed", `{}`, false, sweepNewHandle)
+}

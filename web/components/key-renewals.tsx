@@ -70,9 +70,9 @@ export function KeyRenewalList({ session, tenantID }: { session: AppChannel; ten
                 Your Drive key
             </h2>
             <p className="mt-1">
-                A Drive key ends after 90 days. It is renewed when you sign in; if you stay away, or before a
-                platform update, the operator of this Drive can renew it. It stays the same key with the same rules, and the operator sees neither
-                the key nor your files.
+                A Drive key ends after 90 days. It is renewed when you open Drive and it is more than a month
+                old. If you stay away, or before a platform update, the operator of this Drive can renew it. It
+                stays the same key with the same rules, and the operator sees neither the key nor your files.
             </p>
             <ul className="mt-2 list-disc pl-5">
                 {renewals.map((r) => (
