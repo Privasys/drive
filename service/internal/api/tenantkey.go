@@ -107,10 +107,15 @@ var ErrVaultKeyStale = errors.New("tenant vault key unavailable; re-arm via POST
 
 // tenantMEK resolves the master key protecting a tenant's content: the
 // tenant's own vault-held MEK when provisioned, else the instance MEK
-// (the pre-vault interim, kept as fallback so old tenants keep working).
+// (the pre-vault interim, kept as fallback so old tenants keep working). Only
+// an empty record means the instance MEK: one that could not be read says
+// nothing about the tenant's key, and content must not be sealed on a guess.
 func (s *Server) tenantMEK(ctx context.Context, tenantID string) ([]byte, error) {
 	ref, err := s.Store.TenantMekRef(ctx, tenantID)
-	if err != nil || ref == "" {
+	if err != nil {
+		return nil, fmt.Errorf("read the tenant's key record: %w", err)
+	}
+	if ref == "" {
 		return s.MEK, nil
 	}
 	if s.MEKs == nil {
@@ -302,7 +307,13 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 		return
 	}
 
-	if existing, _ := s.Store.TenantMekRef(r.Context(), t.ID); existing != "" {
+	existing, err := s.Store.TenantMekRef(r.Context(), t.ID)
+	if err != nil {
+		// Not "no key yet": setting one up now could replace the tenant's.
+		httpError(w, http.StatusInternalServerError, fmt.Errorf("read the tenant's key record: %w", err))
+		return
+	}
+	if existing != "" {
 		handle, status, rerr := s.rearmTenantKey(r.Context(), t.ID, existing, req.AttestationToken)
 		if rerr == nil {
 			resp := map[string]any{"status": "loaded", "handle": handle}
@@ -547,7 +558,11 @@ func (s *Server) handleTenantKeyRevault(w http.ResponseWriter, r *http.Request, 
 		httpError(w, http.StatusNotFound, errors.New("no personal tenant"))
 		return
 	}
-	existing, _ := s.Store.TenantMekRef(r.Context(), t.ID)
+	existing, err := s.Store.TenantMekRef(r.Context(), t.ID)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, fmt.Errorf("read the tenant's key record: %w", err))
+		return
+	}
 	if existing == "" {
 		httpError(w, http.StatusConflict, errors.New("tenant has no vault MEK; use POST /v1/me/tenant/key"))
 		return

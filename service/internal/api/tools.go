@@ -208,7 +208,11 @@ func (s *Server) toolRearmTenantKey(w http.ResponseWriter, r *http.Request, p *P
 		httpError(w, http.StatusNotFound, errors.New("no personal tenant"))
 		return
 	}
-	existing, _ := s.Store.TenantMekRef(r.Context(), t.ID)
+	existing, err := s.Store.TenantMekRef(r.Context(), t.ID)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, fmt.Errorf("read the tenant's key record: %w", err))
+		return
+	}
 	if existing == "" {
 		httpError(w, http.StatusConflict, errors.New("tenant has no vault MEK to re-arm"))
 		return

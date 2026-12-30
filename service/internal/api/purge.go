@@ -49,6 +49,12 @@ func (s *Server) toolPurgeTenant(w http.ResponseWriter, r *http.Request, p *Prin
 		httpError(w, http.StatusInternalServerError, err)
 		return
 	}
+	// A key record that cannot be READ is not a key that is gone: the purge
+	// waits, or it would drop the rows and leave the chunks behind.
+	if _, err := s.Store.TenantMekRef(r.Context(), req.TenantID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	chunksDeleted := 0
 	if mek, merr := s.tenantMEK(r.Context(), req.TenantID); merr == nil {
 		if dek, derr := crypto.DeriveDEK(mek, req.TenantID); derr == nil {

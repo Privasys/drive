@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -112,11 +113,16 @@ func newTenantBackends() *tenantBackends {
 // rebuilt only when the stored credential changes.
 func (s *Server) backendFor(ctx context.Context, tenantID string) (objectstore.Backend, error) {
 	raw, err := s.Store.TenantBucketCred(ctx, tenantID)
-	if err != nil || raw == "" {
+	if err != nil {
+		// Unknown is not "none": the content may belong in the tenant's own
+		// bucket, and must not land in the instance's.
+		return nil, fmt.Errorf("read the tenant's bucket record: %w", err)
+	}
+	if raw == "" {
 		return s.instanceBackend(), nil // no BYO credential -> instance default
 	}
 	if s.MEKs == nil {
-		return s.instanceBackend(), nil // BYO not available on this instance
+		return nil, errors.New("tenant has its own bucket but no vault client is available")
 	}
 	s.backendsOnce.Do(func() { s.backends = newTenantBackends() })
 
