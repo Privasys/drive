@@ -88,7 +88,6 @@ func (s *Server) handleDownloadZip(w http.ResponseWriter, r *http.Request, p *Pr
 		fmt.Sprintf(`attachment; filename="%s.zip"`, sanitiseFilename(name)))
 	w.WriteHeader(http.StatusOK)
 	if err := export.WriteSubtreeZip(r.Context(), s.Store, bk, dek, tenantID, roots, w); err != nil {
-		// Headers are already out; the truncated archive is the signal.
-		return
+		abortArchive("download", err)
 	}
 }

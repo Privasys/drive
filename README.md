@@ -67,9 +67,13 @@ This is a monorepo:
   extraction enclave (separate trust domain) consumes Drive's change
   feed, extracts + embeds, and pushes the results into `private-rag`.
   Drive itself does no AI work.
-- **GDPR Art. 20 export.** `POST /v1/exports` produces a deterministic
-  ZIP of the tenant's tree, plaintext (default) or ciphertext (cold
-  archival).
+- **GDPR Art. 20 export.** `POST /v1/tenants/{t}/exports` streams a ZIP of
+  the current version of every file. With `{"mode":"encrypted","password":…}`
+  it is an AES-256 ZIP that ordinary tools open (7-Zip, WinZip; not Windows
+  Explorer), with one more ZIP inside so file names do not show. It opens
+  with the password alone, whatever happens to Drive or its key vaults, and
+  Drive keeps no copy of the password. The total size stays visible. Older
+  versions, shares, links, permissions, settings and activity are not inside.
 
 ## Quick start (development)
 

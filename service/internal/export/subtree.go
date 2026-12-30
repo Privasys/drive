@@ -82,7 +82,7 @@ func writeZipFile(
 ) error {
 	_, rc, err := manifest.Read(ctx, backend, dek, tenantID, manifest.ObjectID(n.ManifestRef, n.ID), n.WrappedCEK)
 	if err != nil {
-		return fmt.Errorf("download: read %s: %w", zipPath, err)
+		return fmt.Errorf("download: read node %s: %w", n.ID, err)
 	}
 	defer rc.Close()
 	w, err := zw.Create(zipPath)

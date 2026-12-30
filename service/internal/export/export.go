@@ -1,19 +1,15 @@
-// Package export builds GDPR-grade ZIP exports of a tenant's tree.
+// Package export builds the ZIP a person downloads of everything in their
+// Drive: the current version of every file under its plain path, and a
+// manifest.json, written last, describing the tree (types, sizes, Merkle
+// roots, dates). Older versions, shares, links, permissions, settings and
+// activity are not in it.
 //
-// Two modes:
+// It is streamed: a 100 GB export does not buffer in RAM. A ZIP that failed
+// half-way is left without its directory, so no tool opens it as if it were
+// whole.
 //
-//   - "plaintext" (default): files are written under their plaintext
-//     paths, with a top-level manifest.json describing the tree, MIME
-//     hints, sizes, Merkle roots, and timestamps. Suitable for the
-//     "Download all my data" UX.
-//
-//   - "ciphertext": chunks are copied verbatim and accompanied by their
-//     sealed manifests + a top-level keys.json wrapping every per-file
-//     CEK under the tenant's MEK. Suitable for cold archival; restoring
-//     requires the Privasys-issued tenant MEK share.
-//
-// Both modes are streamed: the output ZIP is written incrementally so a
-// 100 GB export does not buffer in RAM.
+// WriteEncryptedZip puts that ZIP, as one entry, inside a password-protected
+// one (package aeszip) that ordinary tools open.
 package export
 
 import (
@@ -30,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Privasys/drive/service/internal/aeszip"
 	"github.com/Privasys/drive/service/internal/manifest"
 	"github.com/Privasys/drive/service/internal/objectstore"
 	"github.com/Privasys/drive/service/internal/store"
@@ -39,8 +36,8 @@ import (
 type Mode string
 
 const (
-	ModePlaintext  Mode = "plaintext"
-	ModeCiphertext Mode = "ciphertext"
+	ModePlaintext Mode = "plaintext"
+	ModeEncrypted Mode = "encrypted"
 )
 
 // EntryDescriptor is one row in the top-level manifest.json.
@@ -65,9 +62,9 @@ type TopManifest struct {
 }
 
 // WriteZip writes a complete export of tenantID into out. dek is the
-// per-tenant DEK; for ModeCiphertext it can be nil — the caller is
-// expected to handle key escrow separately. When obsidian is true (only
-// meaningful for plaintext mode), markdown files are rewritten so
+// per-tenant DEK. After an error the ZIP is left incomplete on purpose, and
+// the caller must not let the answer end as if it were whole. When obsidian
+// is true, markdown files are rewritten so
 // drive:// citations gain a relative-path markdown link alongside them,
 // and the vault opens directly in Obsidian with a working graph
 // ([[wikilinks]] already resolve by name). See §8.7.
@@ -77,12 +74,10 @@ func WriteZip(
 	backend objectstore.Backend,
 	dek []byte,
 	tenantID string,
-	mode Mode,
 	obsidian bool,
 	out io.Writer,
 ) (TopManifest, error) {
 	zw := zip.NewWriter(out)
-	defer zw.Close()
 
 	tree, err := walk(ctx, st, tenantID, "", "")
 	if err != nil {
@@ -97,7 +92,7 @@ func WriteZip(
 		pathByID[e.Node.ID] = e.FullPath
 	}
 
-	tm := TopManifest{TenantID: tenantID, Mode: mode, GeneratedAt: time.Now().UTC()}
+	tm := TopManifest{TenantID: tenantID, Mode: ModePlaintext, GeneratedAt: time.Now().UTC()}
 	for _, entry := range tree {
 		desc := EntryDescriptor{
 			Path:      entry.FullPath,
@@ -115,20 +110,8 @@ func WriteZip(
 		if entry.Node.Kind != store.NodeFile {
 			continue
 		}
-		switch mode {
-		case ModePlaintext, "":
-			if dek == nil {
-				return TopManifest{}, fmt.Errorf("export: plaintext mode requires DEK")
-			}
-			if err := writePlainEntry(ctx, zw, backend, dek, tenantID, entry, obsidian, pathByID); err != nil {
-				return TopManifest{}, err
-			}
-		case ModeCiphertext:
-			if err := writeCipherEntry(ctx, zw, backend, tenantID, entry); err != nil {
-				return TopManifest{}, err
-			}
-		default:
-			return TopManifest{}, fmt.Errorf("export: unknown mode %q", mode)
+		if err := writePlainEntry(ctx, zw, backend, dek, tenantID, entry, obsidian, pathByID); err != nil {
+			return TopManifest{}, err
 		}
 	}
 
@@ -140,7 +123,25 @@ func WriteZip(
 	if _, err := w.Write(manBytes); err != nil {
 		return TopManifest{}, err
 	}
-	return tm, nil
+	return tm, zw.Close()
+}
+
+// encryptedEntry is the one name an encrypted export shows.
+const encryptedEntry = "drive-export.zip"
+
+// WriteEncryptedZip writes the export of WriteZip inside a ZIP protected by
+// password. Only the inner ZIP's size and the date show without it.
+func WriteEncryptedZip(ctx context.Context, st *store.Store, backend objectstore.Backend, dek []byte,
+	tenantID, password string, obsidian bool, out io.Writer) (TopManifest, error) {
+	enc, err := aeszip.NewWriter(out, encryptedEntry, password, time.Now())
+	if err != nil {
+		return TopManifest{}, err
+	}
+	tm, err := WriteZip(ctx, st, backend, dek, tenantID, obsidian, enc)
+	if err != nil {
+		return TopManifest{}, err
+	}
+	return tm, enc.Close()
 }
 
 type entry struct {
@@ -171,7 +172,7 @@ func walk(ctx context.Context, st *store.Store, tenantID, parentID, basePath str
 func writePlainEntry(ctx context.Context, zw *zip.Writer, backend objectstore.Backend, dek []byte, tenantID string, e entry, obsidian bool, pathByID map[string]string) error {
 	_, rc, err := manifest.Read(ctx, backend, dek, tenantID, manifest.ObjectID(e.Node.ManifestRef, e.Node.ID), e.Node.WrappedCEK)
 	if err != nil {
-		return fmt.Errorf("export: read %s: %w", e.FullPath, err)
+		return fmt.Errorf("export: read node %s: %w", e.Node.ID, err)
 	}
 	defer rc.Close()
 	w, err := zw.Create(path.Join("files", e.FullPath))
@@ -218,20 +219,4 @@ func rewriteObsidianLinks(body []byte, fromPath string, pathByID map[string]stri
 		rel = filepath.ToSlash(rel)
 		return append(append([]byte(nil), m...), []byte(" ([open]("+rel+"))")...)
 	})
-}
-
-func writeCipherEntry(ctx context.Context, zw *zip.Writer, backend objectstore.Backend, tenantID string, e entry) error {
-	w, err := zw.Create(path.Join("ciphertext", e.FullPath+".manifest"))
-	if err != nil {
-		return err
-	}
-	rc, err := backend.GetChunk(ctx, e.Node.ManifestRef)
-	if err != nil {
-		return err
-	}
-	defer rc.Close()
-	if _, err := io.Copy(w, rc); err != nil {
-		return err
-	}
-	return nil
 }

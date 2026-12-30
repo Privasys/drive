@@ -37,7 +37,8 @@ cmd/drive/             entrypoint
 internal/api/          REST + tool handlers, auth, configure/status/health
 internal/config/       persisted instance config (operating mode, defaults)
 internal/crypto/       XChaCha20-Poly1305, HKDF, Merkle, name-HMAC
-internal/export/       GDPR ZIP builder (plaintext + ciphertext)
+internal/export/       GDPR ZIP builder (readable, or protected by a password)
+internal/aeszip/       writer for the standard AES-256 ZIP format
 internal/grants/       share + AppGrant repo + Ed25519 token format
 internal/manifest/     chunked AEAD file format + Merkle manifest
 internal/objectstore/  Backend interface + local-disk impl

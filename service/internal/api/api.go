@@ -28,7 +28,6 @@ import (
 	"github.com/Privasys/drive/service/internal/config"
 	"github.com/Privasys/drive/service/internal/crypto"
 	"github.com/Privasys/drive/service/internal/deptls"
-	"github.com/Privasys/drive/service/internal/export"
 	"github.com/Privasys/drive/service/internal/grants"
 	"github.com/Privasys/drive/service/internal/manifest"
 	"github.com/Privasys/drive/service/internal/notify"
@@ -1687,53 +1686,6 @@ func max64(a, b int64) int64 {
 		return a
 	}
 	return b
-}
-
-type exportRequest struct {
-	Mode export.Mode `json:"mode"`
-	// Obsidian rewrites markdown drive:// citations to relative links so
-	// the export opens as an Obsidian vault, graph included (§8.7).
-	Obsidian bool `json:"obsidian"`
-}
-
-func (s *Server) handleExport(w http.ResponseWriter, r *http.Request, p *Principal) {
-	tenantID := r.PathValue("tenantID")
-	if !p.IsUser() || !s.canRead(r.Context(), tenantID, p.Sub) ||
-		s.subtreeHidesFrom(r.Context(), p, tenantID, "") {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	var req exportRequest
-	if r.ContentLength > 0 {
-		if err := readJSON(r, &req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-	}
-	if req.Mode == "" {
-		req.Mode = export.ModePlaintext
-	}
-	mek, err := s.tenantMEK(r.Context(), tenantID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	dek, err := crypto.DeriveDEK(mek, tenantID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	bk, err := s.backendFor(r.Context(), tenantID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="drive-export.zip"`)
-	if _, err := export.WriteZip(r.Context(), s.Store, bk, dek, tenantID, req.Mode, req.Obsidian, w); err != nil {
-		// Headers already sent — best effort.
-		return
-	}
 }
 
 // --- access control ---------------------------------------------------

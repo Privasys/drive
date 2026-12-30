@@ -328,7 +328,6 @@ func (s *Server) handleWorkspaceZip(w http.ResponseWriter, r *http.Request, p *P
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.zip"`, sanitiseFilename(folder.Name)))
 	w.WriteHeader(http.StatusOK)
 	zw := zip.NewWriter(w)
-	defer zw.Close()
 	files := append([]WorkspaceFile(nil), m.Files...)
 	sort.SliceStable(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	seen := map[string]bool{}
@@ -358,7 +357,7 @@ func (s *Server) handleWorkspaceZip(w http.ResponseWriter, r *http.Request, p *P
 		}
 		fw, err := zw.CreateHeader(hdr)
 		if err != nil {
-			return // headers already sent; the stream is what it is
+			abortArchive("workspace", err)
 		}
 		_, rc, err := manifest.Read(r.Context(), bk, dek, tenantID, contentObjectID(n), n.WrappedCEK)
 		if err != nil {
@@ -368,13 +367,16 @@ func (s *Server) handleWorkspaceZip(w http.ResponseWriter, r *http.Request, p *P
 		_, cerr := io.Copy(fw, rc)
 		rc.Close()
 		if cerr != nil {
-			return
+			abortArchive("workspace", cerr)
 		}
 	}
 	if len(missing) > 0 {
 		if fw, err := zw.Create("WORKSPACE-MISSING-BLOBS.txt"); err == nil {
 			_, _ = io.WriteString(fw, "The snapshot names these files but their blobs were not found:\n"+strings.Join(missing, "\n")+"\n")
 		}
+	}
+	if err := zw.Close(); err != nil {
+		abortArchive("workspace", err)
 	}
 }
 
