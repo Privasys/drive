@@ -167,6 +167,9 @@ type Server struct {
 	// (tenant → *sync.Mutex; maybeRotateTenantKey).
 	rotateMu sync.Map
 
+	// keyHealth keeps the last answer of GET /v1/key-health (keyhealth.go).
+	keyHealth keyHealth
+
 	// markerState is where the bucket's install mark stands
 	// (installmarker.go).
 	markerMu    sync.Mutex
@@ -474,6 +477,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /v1/healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	})
+	mux.HandleFunc("GET /v1/key-health", s.handleKeyHealth)
 	mux.Handle("GET /v1/me", s.auth(s.handleMe))
 	mux.Handle("POST /v1/me/tenant", s.auth(s.handleEnsurePersonalTenant))
 	mux.Handle("POST /v1/me/tenant/key", s.auth(s.handleTenantKey))
