@@ -200,6 +200,36 @@ func TestTheOperatorRenewsAKeyItsOwnerDoesNot(t *testing.T) {
 		t.Errorf("content after the renewal: %q", got)
 	}
 
+	// Before a platform update a key is renewed long before it is due, under
+	// every other condition, and never twice in a week.
+	beforeUpdate := strings.Replace(item(""), `{"items"`, `{"before_platform_update":true,"items"`, 1)
+	aged := func(d time.Duration) {
+		t.Helper()
+		if _, err := srv.changeKeyRecord(context.Background(), tenantID, "", func(r *vaultmek.Ref) error { r.RotatedAt = time.Now().Add(-d).Unix(); return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aged(6 * day)
+	if res := renew(beforeUpdate); res.Status != "not_due" || history() != 1 {
+		t.Errorf("before an update, a key 6 days old: %+v", res)
+	}
+	aged(8 * day)
+	if res := renew(item("")); res.Status != "not_due" {
+		t.Errorf("without the option, a key 8 days old: %+v", res)
+	}
+	third, _ := vaultmek.NextGeneration(sweepNewHandle)
+	fake.other = map[string]string{third: `{"principals":{"tees":["more"]}}`}
+	if res := renew(beforeUpdate); res.Status != "failed" || onRecord().Handle != sweepNewHandle || history() != 1 {
+		t.Errorf("before an update, another policy: %+v", res)
+	}
+	fake.other, fake.bundles = nil, nil
+	if res := renew(beforeUpdate); res.Status != "renewed" || onRecord().Handle != third || fake.bundles[0].CarryFrom == nil {
+		t.Errorf("before an update, a key 8 days old: %+v", res)
+	}
+	if rows, err := srv.Store.LatestAudit(context.Background(), tenantID, auditKeyRenewedByOperator, 0); err != nil || len(rows) != 2 || rows[0].Detail != renewedBeforeUpdate || rows[1].Detail != renewedBeforeItEnded {
+		t.Errorf("history: %+v, %v", rows, err)
+	}
+
 	// Fresh now: neither the same group nor another makes it due.
 	if res := renew(item("")); res.Status != "not_due" {
 		t.Errorf("a fresh key: %+v", res)
@@ -207,7 +237,10 @@ func TestTheOperatorRenewsAKeyItsOwnerDoesNot(t *testing.T) {
 	if res := renew(strings.Replace(item(""), `"mrenclave":"00"`, `"mrenclave":"11"`, 1)); res.Status != "not_due" {
 		t.Errorf("a fresh key, another group: %+v", res)
 	}
-	if len(fake.bundles) != 1 || history() != 1 {
+	if res := renew(beforeUpdate); res.Status != "not_due" {
+		t.Errorf("a fresh key, before an update: %+v", res)
+	}
+	if len(fake.bundles) != 1 || history() != 2 {
 		t.Errorf("a key that is not due was touched")
 	}
 }

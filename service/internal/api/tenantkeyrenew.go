@@ -29,17 +29,30 @@ var (
 	errRenewalRunning = errors.New("a renewal of this key is already running")
 )
 
+// renewBeforeUpdateAfter is how old a key must be for a renewal before a
+// platform update. After one, a person's key opens only once they have signed
+// in and approved the new runtime, so it is given its full time just before.
+// The age keeps a repeated call from making a new generation each time.
+const renewBeforeUpdateAfter = 7 * 24 * time.Hour
+
+// What the person reads in their history, and Drive's website shows.
+const (
+	renewedBeforeItEnded = "A key ends 90 days after it was made, and you had not signed in to renew it."
+	renewedBeforeUpdate  = "This was done before a platform update, to give your key its full time."
+)
+
 // auditKeyRenewedByOperator is the entry the person finds in their history.
 const auditKeyRenewedByOperator = "key_renewed_by_operator"
 
 // renewTenantKey re-creates the tenant's key at its next generation and moves
-// the tenant onto it. byOperator says that the person is away: only a key that
-// is due, and always with the policy it has. It returns the handles.
+// the tenant onto it, when the key is older than dueAfter. byOperator says that
+// the person is away: only a key that is due, and always with the policy it
+// has. It returns the handles.
 //
 // One at a time per tenant, and from the key now on record: another sign-in
 // may just have renewed it. Nobody waits for a renewal that is running (a
 // vault may be down).
-func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek.Bundle, byOperator bool) (from, to string, err error) {
+func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek.Bundle, byOperator bool, dueAfter time.Duration) (from, to string, err error) {
 	muAny, _ := s.rotateMu.LoadOrStore(tenantID, &sync.Mutex{})
 	mu := muAny.(*sync.Mutex)
 	if !mu.TryLock() {
@@ -58,7 +71,7 @@ func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek
 		return "", "", err
 	}
 	moved := ref.MrenclaveHex != b.MrenclaveHex || !sameEndpointSet(ref.Endpoints, b.Endpoints)
-	if !rotationDue(ref) && (byOperator || !moved) {
+	if !olderThan(ref, dueAfter) && (byOperator || !moved) {
 		return ref.Handle, "", errRenewalNotDue
 	}
 
@@ -157,6 +170,8 @@ func (s *Server) handleTenantKeysRenew(w http.ResponseWriter, r *http.Request, p
 	}
 	var req struct {
 		Items []tenantKeyRenewItem `json:"items"`
+		// BeforePlatformUpdate also renews keys that are not due yet.
+		BeforePlatformUpdate bool `json:"before_platform_update"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		httpError(w, http.StatusBadRequest, err)
@@ -173,7 +188,7 @@ func (s *Server) handleTenantKeysRenew(w http.ResponseWriter, r *http.Request, p
 	results := make([]tenantKeyRenewResult, 0, len(req.Items))
 	renewed := 0
 	for _, item := range req.Items {
-		res := s.renewByOperator(r.Context(), item, p.Sub)
+		res := s.renewByOperator(r.Context(), item, p.Sub, req.BeforePlatformUpdate)
 		if res.Status == "renewed" {
 			renewed++
 		}
@@ -182,7 +197,7 @@ func (s *Server) handleTenantKeysRenew(w http.ResponseWriter, r *http.Request, p
 	writeJSON(w, http.StatusOK, map[string]any{"renewed": renewed, "results": results})
 }
 
-func (s *Server) renewByOperator(ctx context.Context, item tenantKeyRenewItem, actor string) tenantKeyRenewResult {
+func (s *Server) renewByOperator(ctx context.Context, item tenantKeyRenewItem, actor string, beforeUpdate bool) tenantKeyRenewResult {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operatorRenewalTime)
 	defer cancel()
 	out := tenantKeyRenewResult{TenantID: item.TenantID, Status: "failed"}
@@ -197,7 +212,11 @@ func (s *Server) renewByOperator(ctx context.Context, item tenantKeyRenewItem, a
 		out.Error = "grant and constellation.endpoints are required"
 		return out
 	}
-	from, to, err := s.renewTenantKey(ctx, item.TenantID, item.bundle(), true)
+	dueAfter, why := mekRotateAfter, renewedBeforeItEnded
+	if beforeUpdate {
+		dueAfter, why = renewBeforeUpdateAfter, renewedBeforeUpdate
+	}
+	from, to, err := s.renewTenantKey(ctx, item.TenantID, item.bundle(), true, dueAfter)
 	out.From = from
 	switch {
 	case errors.Is(err, errRenewalNotDue):
@@ -211,9 +230,8 @@ func (s *Server) renewByOperator(ctx context.Context, item tenantKeyRenewItem, a
 		return out
 	}
 	out.Status, out.Handle = "renewed", to
-	log.Printf("tenantkey: the operator renewed %s -> %s", from, to)
-	if err := s.Store.AppendAudit(ctx, item.TenantID, auditKeyRenewedByOperator, actor,
-		"Your key was renewed by the operator before it ended. It is the same key, under the same rules."); err != nil {
+	log.Printf("tenantkey: the operator renewed %s -> %s (before a platform update: %t)", from, to, beforeUpdate)
+	if err := s.Store.AppendAudit(ctx, item.TenantID, auditKeyRenewedByOperator, actor, why); err != nil {
 		out.Error = "renewed, but the entry in the person's history could not be written: " + err.Error()
 	}
 	s.notifyKeyRenewed(ctx, item.TenantID)

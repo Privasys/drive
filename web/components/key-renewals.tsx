@@ -41,8 +41,8 @@ export function KeyRenewalNotice({ session, tenantID }: { session: AppChannel; t
                     Your Drive key was renewed for you on {formatDate(renewal.at)}
                 </div>
                 <div className="mt-0.5 text-xs" style={{ color: 'var(--drv-text-muted)' }}>
-                    It was about to end and you had not signed in, so the operator of this Drive renewed it. It is
-                    the same key with the same rules, and the operator saw neither the key nor your files.
+                    {renewal.detail} It is the same key with the same rules, and the operator of this Drive saw
+                    neither the key nor your files.
                 </div>
             </div>
             <button
@@ -70,13 +70,15 @@ export function KeyRenewalList({ session, tenantID }: { session: AppChannel; ten
                 Your Drive key
             </h2>
             <p className="mt-1">
-                A Drive key ends after 90 days. It is renewed when you sign in; if you stay away, the operator of
-                this Drive can renew it. It stays the same key with the same rules, and the operator sees neither
+                A Drive key ends after 90 days. It is renewed when you sign in; if you stay away, or before a
+                platform update, the operator of this Drive can renew it. It stays the same key with the same rules, and the operator sees neither
                 the key nor your files.
             </p>
             <ul className="mt-2 list-disc pl-5">
                 {renewals.map((r) => (
-                    <li key={r.seq}>Renewed by the operator on {formatDate(r.at)}</li>
+                    <li key={r.seq}>
+                        Renewed by the operator on {formatDate(r.at)}. {r.detail}
+                    </li>
                 ))}
             </ul>
         </section>

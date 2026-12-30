@@ -84,5 +84,11 @@ func dueKeyOf(tenantID string, ref vaultmek.Ref) dueKey {
 
 // rotationDue reports whether a key generation is old enough to be renewed.
 func rotationDue(ref vaultmek.Ref) bool {
-	return ref.RotatedAt == 0 || time.Since(time.Unix(ref.RotatedAt, 0)) > mekRotateAfter
+	return olderThan(ref, mekRotateAfter)
+}
+
+// olderThan says whether a key generation was made longer ago than age. One
+// that does not say when it was made counts as old.
+func olderThan(ref vaultmek.Ref, age time.Duration) bool {
+	return ref.RotatedAt == 0 || time.Since(time.Unix(ref.RotatedAt, 0)) > age
 }

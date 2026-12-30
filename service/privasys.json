@@ -1250,9 +1250,9 @@
             "name": "tenant_keys_renew",
             "title": "Renew tenant keys that are due",
             "endpoint": "/v1/admin/tenant-keys/renew",
-            "description": "Renew the keys of people who do not sign in, before they end: the same key, with the policy it has, at its next handle. Only keys that are due. Each item brings an operator-fetched grant, its attestation_token and constellation; the person finds an entry in their history. Instance operator (app owner/admin) only.",
+            "description": "Renew the keys of people who do not sign in, before they end: the same key, with the policy it has, at its next handle. Only keys that are due; with before_platform_update, every key made more than 7 days ago. Each item brings an operator-fetched grant, its attestation_token and constellation; the person finds an entry in their history. Instance operator (app owner/admin) only.",
             "x-privasys": { "auth": "owner" },
-            "inputSchema": { "type": "object", "properties": { "items": { "type": "array" } }, "required": ["items"] }
+            "inputSchema": { "type": "object", "properties": { "items": { "type": "array" }, "before_platform_update": { "type": "boolean" } }, "required": ["items"] }
         },
         {
             "name": "tenant_keys_resweep",

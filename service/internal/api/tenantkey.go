@@ -207,7 +207,7 @@ func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID string, req 
 	if req.Grant == "" || len(req.Constellation.Endpoints) == 0 {
 		return false, ""
 	}
-	from, to, err := s.renewTenantKey(ctx, tenantID, req.bundle(), false)
+	from, to, err := s.renewTenantKey(ctx, tenantID, req.bundle(), false, mekRotateAfter)
 	if errors.Is(err, errRenewalNotDue) || errors.Is(err, errRenewalRunning) {
 		return false, ""
 	}

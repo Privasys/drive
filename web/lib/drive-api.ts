@@ -149,6 +149,8 @@ export function ensurePersonalTenant(session: AppChannel): Promise<Tenant> {
 export interface KeyRenewal {
     seq: number;
     at: string;
+    /** Why it was renewed, as Drive says it. */
+    detail: string;
 }
 
 /** The operator's renewals of the drive's key, newest first. */
