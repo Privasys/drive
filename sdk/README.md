@@ -4,7 +4,7 @@ Tiny TypeScript client over the Privasys Drive REST API. Browser, Node
 (≥20), and React Native compatible; uses `fetch` and Web Streams only.
 
 ```ts
-import { PrivasysDrive } from "@privasys/drive-sdk";
+import { PrivasysDrive, generateExportPassword } from "@privasys/drive-sdk";
 
 const drive = PrivasysDrive.connect({
   baseUrl: "https://drive-demo.apps-test.privasys.org",
@@ -19,6 +19,10 @@ for (const child of await drive.listRoot(me.id)) {
 }
 
 const zip = await drive.exportZip(me.id);
+
+// Or protected by a password: an AES-256 ZIP that 7-Zip and WinZip open.
+const password = generateExportPassword(); // show it once; nobody can recover it
+const locked = await drive.exportZip(me.id, { password });
 ```
 
 ## Scripts

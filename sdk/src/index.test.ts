@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PrivasysDrive, DriveError, linkRef } from "./index.ts";
+import { PrivasysDrive, DriveError, generateExportPassword, linkRef } from "./index.ts";
 
 interface Recorded {
   url: string;
@@ -295,4 +295,38 @@ test("fundShareLink refuses a Drive that names another client, before the platfo
   await assert.rejects(drive.fundShareLink("T1", link, { platformToken: "platform-tok", controlPlane: "production" }), /refused/);
   assert.equal(calls.filter((c) => !c.url.startsWith("https://drive.example/")).length, 0, "the platform was called");
   assert.ok(calls.every((c) => c.headers["authorization"] !== "Bearer platform-tok"));
+});
+
+test("exportZip sends the password in the body only, and refuses the old mode", async () => {
+  const sent: Recorded[] = [];
+  const drive = PrivasysDrive.connect({
+    baseUrl: "http://localhost:8443",
+    token: "dev:user-1:b@p.org",
+    fetch: makeFakeFetch((r) => {
+      sent.push(r);
+      return new Response(new Uint8Array([80, 75]));
+    }),
+  });
+  await drive.exportZip("t1");
+  await drive.exportZip("t1", { password: "Abcdefgh12345678" });
+  await drive.exportZip("t1", { password: "" });
+  assert.deepEqual(sent.map((r) => JSON.parse(r.body ?? "")), [
+    { mode: "plaintext" },
+    { mode: "encrypted", password: "Abcdefgh12345678" },
+    { mode: "encrypted", password: "" },
+  ]);
+  assert.ok(sent.every((r) => !r.url.includes("Abcdefgh")));
+  await assert.rejects(drive.exportZip("t1", "ciphertext" as never), TypeError);
+  assert.equal(sent.length, 3);
+});
+
+test("generateExportPassword gives 20 letters and digits, all of them reachable", () => {
+  const seen = new Set<string>();
+  for (let i = 0; i < 2000; i++) {
+    const p = generateExportPassword();
+    assert.match(p, /^[A-Za-z0-9]{20}$/);
+    for (const c of p) seen.add(c);
+  }
+  assert.equal(seen.size, 62);
+  assert.notEqual(generateExportPassword(), generateExportPassword());
 });

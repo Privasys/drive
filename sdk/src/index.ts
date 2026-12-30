@@ -463,8 +463,25 @@ export class PrivasysDrive {
     return this.req<DriveChange[]>("GET", `/v1/tenants/${enc(tenantId)}/changes?${qs.toString()}`);
   }
 
-  async exportZip(tenantId: string, mode: "plaintext" | "ciphertext" = "plaintext"): Promise<Uint8Array> {
-    const res = await this.raw("POST", `/v1/tenants/${enc(tenantId)}/exports`, JSON.stringify({ mode }), "application/json");
+  /**
+   * The current version of every file as a ZIP. With a password it is an
+   * AES-256 ZIP that 7-Zip, WinZip and similar tools open (Windows Explorer
+   * does not); inside is one more ZIP, so file names do not show.
+   *
+   * Opening it needs the password only, not Drive and not a key vault. Drive
+   * keeps no copy of the password: a lost one cannot be recovered, and whoever
+   * gets the file can try passwords for as long as they like. Prefer
+   * {@link generateExportPassword} to one a person makes up.
+   *
+   * Not inside: older versions, shares, links, permissions, settings, activity.
+   */
+  async exportZip(tenantId: string, opts: { password?: string } = {}): Promise<Uint8Array> {
+    if (typeof opts !== "object" || opts === null) {
+      throw new TypeError("exportZip takes { password } now; the \"ciphertext\" mode never held the files and is gone");
+    }
+    // An empty password is sent, and refused, rather than read as "none".
+    const body = opts.password === undefined ? { mode: "plaintext" } : { mode: "encrypted", password: opts.password };
+    const res = await this.raw("POST", `/v1/tenants/${enc(tenantId)}/exports`, JSON.stringify(body), "application/json");
     if (!res.ok) throw await asError(res);
     return new Uint8Array(await res.arrayBuffer());
   }
@@ -499,4 +516,20 @@ async function asError(res: Response): Promise<DriveError> {
   let msg = res.statusText;
   try { msg = (await res.text()) || msg; } catch { /* ignore */ }
   return new DriveError(res.status, msg);
+}
+
+const PASSWORD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/** A password for {@link PrivasysDrive.exportZip}: 20 random letters and digits (119 bits). */
+export function generateExportPassword(): string {
+  const limit = 256 - (256 % PASSWORD_ALPHABET.length); // above it, some characters would be likelier
+  for (;;) {
+    let out = "";
+    while (out.length < 20) {
+      for (const b of crypto.getRandomValues(new Uint8Array(32))) {
+        if (b < limit && out.length < 20) out += PASSWORD_ALPHABET[b % PASSWORD_ALPHABET.length];
+      }
+    }
+    if (new Set(out).size >= 8) return out; // Drive refuses fewer
+  }
 }
