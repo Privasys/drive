@@ -101,10 +101,15 @@ func readBack(ref Ref, answers []gotShare, held []byte) ([]byte, error) {
 	return mek, nil
 }
 
+// vaultKeyNotFound is the vault's answer for a handle it holds no key at. A
+// renewal looks for it on every vault before it writes: with any other text
+// here than the vault's, no key would be renewed.
+const vaultKeyNotFound = "key not found"
+
 // keyNotFound reports the vault's own answer that it holds no such key.
 func keyNotFound(err error) bool {
 	var ve *vsdk.ErrVaultError
-	return errors.As(err, &ve) && strings.TrimSpace(ve.Message) == "key not found"
+	return errors.As(err, &ve) && strings.TrimSpace(ve.Message) == vaultKeyNotFound
 }
 
 // finishShares puts a share of mek on every vault of ref that holds none, and

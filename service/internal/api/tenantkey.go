@@ -204,10 +204,13 @@ func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID string, req 
 		return false, ""
 	}
 	// One at a time per tenant, and from the key now on record: another
-	// sign-in may have renewed it while this one waited.
+	// sign-in may just have renewed it. A sign-in never waits for a renewal
+	// that is running (a vault may be down); the next one looks again.
 	muAny, _ := s.rotateMu.LoadOrStore(tenantID, &sync.Mutex{})
 	mu := muAny.(*sync.Mutex)
-	mu.Lock()
+	if !mu.TryLock() {
+		return false, ""
+	}
 	defer mu.Unlock()
 	existingRef, err := s.Store.TenantMekRef(ctx, tenantID)
 	if err != nil {

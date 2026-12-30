@@ -469,12 +469,28 @@ func TestTenantKeyRearmRotatesAgedKey(t *testing.T) {
 		t.Fatalf("unexpected extra rotation: %v", fake.regenerated)
 	}
 
+	// While a renewal is running, a sign-in on a due key neither waits nor
+	// renews.
+	setDue := func() {
+		t.Helper()
+		if _, err := srv.changeKeyRecord(context.Background(), tenant.ID, "", func(r *vaultmek.Ref) { r.RotatedAt = 0 }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setDue()
+	muAny, _ := srv.rotateMu.Load(tenant.ID)
+	running := muAny.(*sync.Mutex)
+	running.Lock()
+	resp, body = doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, "{"+bundle+"}")
+	running.Unlock()
+	if resp.StatusCode != http.StatusOK || len(fake.regenerated) != 1 {
+		t.Fatalf("sign-in during a renewal: %d %s, %v", resp.StatusCode, body, fake.regenerated)
+	}
+
 	// Sign-ins at the same time on a key that is due renew it once.
 	// Each also writes its own token to the record, which must not put the
 	// earlier key back.
-	if _, err := srv.changeKeyRecord(context.Background(), tenant.ID, "", func(r *vaultmek.Ref) { r.RotatedAt = 0 }); err != nil {
-		t.Fatal(err)
-	}
+	setDue()
 	var wg sync.WaitGroup
 	for i := range 6 {
 		wg.Add(1)

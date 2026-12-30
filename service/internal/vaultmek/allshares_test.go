@@ -123,6 +123,25 @@ func TestAFinishedGenerationIsRenewedOnceMore(t *testing.T) {
 	}
 }
 
+// Only the vault's own words for "no key here" count as a missing share. The
+// texts are the vault's (enclave-os-vault, load_for and tomb.rs).
+func TestOnlyTheVaultsNotFoundCountsAsMissing(t *testing.T) {
+	if !keyNotFound(fmt.Errorf("export: %w", &vsdk.ErrVaultError{Message: "key not found"})) {
+		t.Error("the vault's answer for no key is not recognised: no key could be renewed")
+	}
+	for _, err := range []error{
+		nil,
+		errors.New("key not found"), // not said by a vault
+		&vsdk.ErrVaultError{Message: "caller is not in policy.principals"},
+		&vsdk.ErrVaultError{Message: "key deleted at 1 (DeleteKey)"},
+		&vsdk.ErrVaultError{Message: "kv store not initialised"},
+	} {
+		if keyNotFound(err) {
+			t.Errorf("%v counts as a missing share", err)
+		}
+	}
+}
+
 // What is at the next handle but is not the tenant's key is never taken.
 func TestRegenerateRefusesSharesOfAnotherKey(t *testing.T) {
 	mek := bytes.Repeat([]byte{7}, 32)
