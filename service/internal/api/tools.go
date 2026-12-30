@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -92,6 +93,10 @@ func (s *Server) toolProvisionOrgMEK(w http.ResponseWriter, r *http.Request, p *
 	ref, err := s.MEKs.Provision(r.Context(), b)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, err)
+		return
+	}
+	if _, err := s.MEKs.ReadVault(r.Context(), ref); err != nil {
+		httpError(w, http.StatusBadGateway, fmt.Errorf("read back the new key: %w", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

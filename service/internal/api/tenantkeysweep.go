@@ -154,6 +154,9 @@ type tenantKeyResweepResult struct {
 	Handle   string `json:"handle,omitempty"`
 	Nodes    int    `json:"rewrapped_nodes,omitempty"`
 	Versions int    `json:"rewrapped_versions,omitempty"`
+	// ReadFrom is "vaults" on a dry run that read the current key back from
+	// its vaults just now, never from memory.
+	ReadFrom string `json:"read_from,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
 
@@ -235,6 +238,17 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 		return out
 	}
 
+	if dryRun {
+		// The operator's check that the vaults still serve this key: Load
+		// would answer from memory, which proves nothing about them.
+		if _, err := s.MEKs.ReadVault(ctx, oldRef); err != nil {
+			out.Error = "read current MEK from its vaults: " + err.Error()
+			return out
+		}
+		out.Status, out.Handle, out.ReadFrom = "ready", wantHandle, "vaults"
+		return out
+	}
+
 	// Read the outgoing MEK while its constellation still serves it. This is
 	// the app's own TEE principal exercising ExportKey — the same read that
 	// happens after a restart — so no owner has to be present.
@@ -243,12 +257,6 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 		out.Error = "load current MEK: " + err.Error()
 		return out
 	}
-	if dryRun {
-		out.Status = "ready"
-		out.Handle = wantHandle
-		return out
-	}
-
 	if item.Grant == "" || len(item.Constellation.Endpoints) == 0 {
 		out.Error = "grant and constellation.endpoints are required"
 		return out
@@ -302,7 +310,9 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 			return out
 		}
 	}
-	newMEK, err := s.MEKs.Load(ctx, newRef)
+	// From the vaults, never the copy Provision left in memory: every file key
+	// is about to be re-wrapped under it.
+	newMEK, err := s.MEKs.ReadVault(ctx, newRef)
 	if err != nil {
 		out.Error = "read back new MEK: " + err.Error()
 		return out

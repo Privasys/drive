@@ -235,6 +235,17 @@ type fakeMEKs struct {
 	// lost names a handle whose shares are gone (a retired constellation):
 	// Load fails for it alone.
 	lost string
+
+	// vaultErr fails only reads from the vaults: Load still answers from
+	// memory.
+	vaultErr error
+}
+
+func (f *fakeMEKs) ReadVault(ctx context.Context, ref vaultmek.Ref) ([]byte, error) {
+	if f.vaultErr != nil {
+		return nil, f.vaultErr
+	}
+	return f.Load(ctx, ref)
 }
 
 func (f *fakeMEKs) Provision(_ context.Context, b vaultmek.Bundle) (vaultmek.Ref, error) {

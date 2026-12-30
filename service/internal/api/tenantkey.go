@@ -21,6 +21,11 @@ import (
 type MEKProvider interface {
 	Provision(ctx context.Context, b vaultmek.Bundle) (vaultmek.Ref, error)
 	Load(ctx context.Context, ref vaultmek.Ref) ([]byte, error)
+	// ReadVault reads the key from its vaults even when it is held in memory,
+	// and refuses one that differs from the key held. Every new key is read
+	// this way before anything is committed to it: Load would answer with the
+	// copy its creation left behind.
+	ReadVault(ctx context.Context, ref vaultmek.Ref) ([]byte, error)
 	Unwrap(ctx context.Context, ref vaultmek.Ref, ciphertext, iv []byte) ([]byte, error)
 	// Regenerate re-creates the tenant's key (same material) at the next
 	// handle generation under a fresh grant — the renewal for the vault's
@@ -182,6 +187,12 @@ func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID, existingRef
 		Issuer:       req.Constellation.OIDCIssuer,
 	}
 	newRef, rerr := s.MEKs.Regenerate(ctx, ref, b)
+	if rerr == nil {
+		// The tenant moves only onto a key its new vaults serve.
+		if _, verr := s.MEKs.ReadVault(ctx, newRef); verr != nil {
+			rerr = fmt.Errorf("read back the new generation: %w", verr)
+		}
+	}
 	if rerr != nil {
 		log.Printf("tenantkey: rotation of %s skipped: %v", ref.Handle, rerr)
 		return false, ""
@@ -468,7 +479,7 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 			return
 		}
 	}
-	newMek, err := s.MEKs.Load(r.Context(), ref)
+	newMek, err := s.MEKs.ReadVault(r.Context(), ref)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, err)
 		return
@@ -588,7 +599,7 @@ func (s *Server) handleTenantKeyRevault(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	newMek, err := s.MEKs.Load(r.Context(), ref)
+	newMek, err := s.MEKs.ReadVault(r.Context(), ref)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, err)
 		return
@@ -659,7 +670,7 @@ func (s *Server) freshStartEmptyTenant(ctx context.Context, tenantID, existingRe
 		log.Printf("tenantkey: fresh start for tenant %s refused: provision: %v", tenantID, err)
 		return vaultmek.Ref{}, false
 	}
-	newMek, err := s.MEKs.Load(ctx, ref)
+	newMek, err := s.MEKs.ReadVault(ctx, ref)
 	if err != nil {
 		log.Printf("tenantkey: fresh start for tenant %s refused: load: %v", tenantID, err)
 		return vaultmek.Ref{}, false

@@ -25,6 +25,16 @@ type perHandleMEKs struct {
 	// loadErrFor fails Load for one handle: the old constellation being
 	// unreachable must abort that tenant with nothing committed.
 	loadErrFor string
+	// vaultErrFor fails only a read from the vaults: the key is still held
+	// in memory, so Load answers.
+	vaultErrFor string
+}
+
+func (f *perHandleMEKs) ReadVault(ctx context.Context, ref vaultmek.Ref) ([]byte, error) {
+	if ref.Handle == f.vaultErrFor {
+		return nil, fmt.Errorf("vaults do not serve %s", ref.Handle)
+	}
+	return f.Load(ctx, ref)
 }
 
 func newPerHandleMEKs() *perHandleMEKs {
@@ -228,8 +238,14 @@ func TestResweepDryRunCommitsNothing(t *testing.T) {
 
 	body := fmt.Sprintf(`{"dry_run":true,"items":[{"tenant_id":%q,"handle":%q}]}`, tenantID, sweepNewHandle)
 	resp := doSweep(t, ts, body)
-	if len(resp.Results) != 1 || resp.Results[0].Status != "ready" {
-		t.Fatalf("dry run = %+v, want one 'ready'", resp.Results)
+	if len(resp.Results) != 1 || resp.Results[0].Status != "ready" || resp.Results[0].ReadFrom != "vaults" {
+		t.Fatalf("dry run = %+v, want one 'ready' read from the vaults", resp.Results)
+	}
+	// A key the vaults no longer serve fails the check, although Drive still
+	// holds it in memory.
+	fake.vaultErrFor = sweepOldHandle
+	if gone := doSweep(t, ts, body); len(gone.Results) != 1 || gone.Results[0].Status == "ready" || gone.Results[0].ReadFrom != "" {
+		t.Fatalf("dry run on a key gone from the vaults = %+v, want a failure", gone.Results)
 	}
 	ref, _ := srv.Store.TenantMekRef(context.Background(), tenantID)
 	if !strings.Contains(ref, sweepOldHandle) {
@@ -297,6 +313,7 @@ type sweepResponse struct {
 		TenantID string `json:"tenant_id"`
 		Status   string `json:"status"`
 		Handle   string `json:"handle"`
+		ReadFrom string `json:"read_from"`
 		Nodes    int    `json:"rewrapped_nodes"`
 		Versions int    `json:"rewrapped_versions"`
 		Error    string `json:"error"`

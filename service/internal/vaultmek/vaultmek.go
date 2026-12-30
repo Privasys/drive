@@ -477,6 +477,36 @@ func (c *Client) Load(ctx context.Context, ref Ref) ([]byte, error) {
 	return mek, nil
 }
 
+// ReadVault reads the key back from its vaults now, whatever this client holds
+// in memory: the proof, for an operator's check, that the vaults still serve
+// it. It neither uses nor fills the cache, and a failure does not delay the
+// tenant's own loads. A key that differs from the one held is an error.
+func (c *Client) ReadVault(ctx context.Context, ref Ref) ([]byte, error) {
+	tok := ref.AttToken
+	if ft := c.cachedFreshToken(time.Now().Unix()); ft != "" {
+		tok = ft
+	}
+	mek, err := c.loadOnce(ctx, ref, tok)
+	if err != nil && !PrincipalMismatch(err) {
+		ft, rerr := c.refreshToken(ctx)
+		if rerr != nil {
+			err = fmt.Errorf("%v (token self-heal failed: %v)", err, rerr)
+		} else if ft != "" && ft != tok {
+			mek, err = c.loadOnce(ctx, ref, ft)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	c.mu.RLock()
+	held, ok := c.meks[ref.Handle]
+	c.mu.RUnlock()
+	if ok && subtle.ConstantTimeCompare(held, mek) != 1 {
+		return nil, fmt.Errorf("vaultmek: the vaults' key at %s is not the one in use", ref.Handle)
+	}
+	return mek, nil
+}
+
 func (c *Client) loadOnce(ctx context.Context, ref Ref, attToken string) ([]byte, error) {
 	threshold := ref.Threshold
 	if threshold <= 0 {
