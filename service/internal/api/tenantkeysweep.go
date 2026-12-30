@@ -157,7 +157,11 @@ type tenantKeyResweepResult struct {
 	// ReadFrom is "vaults" on a dry run that read the current key back from
 	// its vaults just now, never from memory.
 	ReadFrom string `json:"read_from,omitempty"`
-	Error    string `json:"error,omitempty"`
+	// Vaults says how many of the key's vaults returned a share that fits it,
+	// on a dry run. Fewer than all still opens the key (needed), with less to
+	// spare.
+	Vaults *vaultmek.VaultCheck `json:"vaults,omitempty"`
+	Error  string               `json:"error,omitempty"`
 }
 
 // handleTenantKeysResweep re-keys each named tenant onto a NEW MEK on the
@@ -241,7 +245,9 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 	if dryRun {
 		// The operator's check that the vaults still serve this key: Load
 		// would answer from memory, which proves nothing about them.
-		if _, err := s.MEKs.ReadVault(ctx, oldRef); err != nil {
+		check, err := s.MEKs.CheckVaults(ctx, oldRef)
+		out.Vaults = &check
+		if err != nil {
 			out.Error = "read current MEK from its vaults: " + err.Error()
 			return out
 		}

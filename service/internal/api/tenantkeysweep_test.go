@@ -30,6 +30,16 @@ type perHandleMEKs struct {
 	vaultErrFor string
 }
 
+// CheckVaults: every vault answers for a key the vaults serve.
+func (f *perHandleMEKs) CheckVaults(ctx context.Context, ref vaultmek.Ref) (vaultmek.VaultCheck, error) {
+	chk := vaultmek.VaultCheck{Total: len(ref.Endpoints), Needed: ref.Threshold}
+	_, err := f.ReadVault(ctx, ref)
+	if err == nil {
+		chk.Answered = chk.Total
+	}
+	return chk, err
+}
+
 func (f *perHandleMEKs) ReadVault(ctx context.Context, ref vaultmek.Ref) ([]byte, error) {
 	if ref.Handle == f.vaultErrFor {
 		return nil, fmt.Errorf("vaults do not serve %s", ref.Handle)
@@ -310,13 +320,14 @@ type sweepResponse struct {
 	DryRun  bool `json:"dry_run"`
 	Rekeyed int  `json:"rekeyed"`
 	Results []struct {
-		TenantID string `json:"tenant_id"`
-		Status   string `json:"status"`
-		Handle   string `json:"handle"`
-		ReadFrom string `json:"read_from"`
-		Nodes    int    `json:"rewrapped_nodes"`
-		Versions int    `json:"rewrapped_versions"`
-		Error    string `json:"error"`
+		TenantID string               `json:"tenant_id"`
+		Status   string               `json:"status"`
+		Handle   string               `json:"handle"`
+		ReadFrom string               `json:"read_from"`
+		Vaults   *vaultmek.VaultCheck `json:"vaults"`
+		Nodes    int                  `json:"rewrapped_nodes"`
+		Versions int                  `json:"rewrapped_versions"`
+		Error    string               `json:"error"`
 	} `json:"results"`
 }
 

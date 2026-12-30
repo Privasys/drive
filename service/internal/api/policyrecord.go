@@ -127,9 +127,12 @@ func (s *Server) handleTenantKeyRecords(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	missing := []string{}
-	recorded, v2, v1 := 0, 0, 0
+	recorded, v2, v1, due := 0, 0, 0, 0
 	for _, h := range holders {
 		ref, perr := vaultmek.ParseRef(h.MekRef)
+		if perr == nil && rotationDue(ref) {
+			due++
+		}
 		if perr == nil && len(ref.Policy) > 0 {
 			recorded++
 			var kp vsdk.KeyPolicy
@@ -150,5 +153,10 @@ func (s *Server) handleTenantKeyRecords(w http.ResponseWriter, r *http.Request, 
 		"all_recorded": len(missing) == 0, "last_pass": last,
 		// v1 keys take no bound approval: the operator moves them (re-sweep).
 		"binding_v2": v2, "binding_v1": v1,
+		// A key expires at the vaults 90 days after its generation was made,
+		// and only a rotation renews it: keys past the 30 days at which their
+		// owner's next sign-in should have done so, and the rotations that
+		// failed since this Drive started.
+		"rotation_due": due, "rotation_failures": s.rotationFailures(),
 	})
 }

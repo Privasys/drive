@@ -59,7 +59,7 @@ func (s *Server) applyObjectBackend(c *config.Config) {
 		s.objectKey = key
 		return
 	}
-	backend, err := buildBYOBackend(context.Background(), ct, c.ObjectBucket, []byte(c.ObjectCredential))
+	backend, err := openInstanceBackend(context.Background(), ct, c.ObjectBucket, []byte(c.ObjectCredential))
 	if err != nil {
 		log.Printf("object backend %q init failed, keeping previous store: %v", c.ObjectBackend, err)
 		return // leave objectKey stale so a fixed credential retries
@@ -71,6 +71,12 @@ func (s *Server) applyObjectBackend(c *config.Config) {
 		_ = closer.Close()
 	}
 	log.Printf("object backend switched to %s (bucket %q)", c.ObjectBackend, c.ObjectBucket)
+	s.setMarkerState(markerNotChecked)
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		s.leaveInstallMarker(context.Background(), backend)
+	}()
 }
 
 // credFingerprint is a short non-reversible tag of the credential, used

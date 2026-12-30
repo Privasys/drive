@@ -507,6 +507,106 @@ func (c *Client) ReadVault(ctx context.Context, ref Ref) ([]byte, error) {
 	return mek, nil
 }
 
+// VaultCheck is how a key's vaults answered when each was asked for its share.
+type VaultCheck struct {
+	Answered int `json:"answered"` // different shares that fit the key, one per vault
+	Total    int `json:"total"`
+	Needed   int `json:"needed"` // shares it takes to open the key
+}
+
+// CheckVaults reads the key back from its vaults (ReadVault) and then asks
+// every vault for its share, counting the different shares that fit the key. An
+// error means the key cannot be read back at all.
+func (c *Client) CheckVaults(ctx context.Context, ref Ref) (VaultCheck, error) {
+	chk := VaultCheck{Total: len(ref.Endpoints), Needed: ref.Threshold}
+	if chk.Needed <= 0 {
+		chk.Needed = (len(ref.Endpoints) + 1) / 2
+	}
+	mek, err := c.ReadVault(ctx, ref)
+	if err != nil {
+		return chk, err
+	}
+	tok := ref.AttToken
+	if ft := c.cachedFreshToken(time.Now().Unix()); ft != "" {
+		tok = ft
+	}
+	var shares []*vsdk.Share
+	for _, ep := range ref.Endpoints {
+		if sh, serr := c.readShare(ctx, ep, ref, tok); serr == nil {
+			shares = append(shares, sh)
+		} else {
+			log.Printf("vaultmek: check %s: %s: %v", ref.Handle, ep, serr)
+		}
+	}
+	chk.Answered = fittingShares(shares, chk.Needed, mek)
+	return chk, nil
+}
+
+// fittingShares counts the DIFFERENT shares that, with others, reconstruct
+// mek. A share is known by its number: one that several vaults return is one
+// share, and counts once.
+func fittingShares(shares []*vsdk.Share, needed int, mek []byte) int {
+	if needed <= 0 {
+		return 0
+	}
+	fits := func(set []*vsdk.Share) bool {
+		got, err := vsdk.ShamirReconstruct(set)
+		return err == nil && subtle.ConstantTimeCompare(got, mek) == 1
+	}
+	// A set that opens the key, each share with its own number: then every
+	// number not in it is tried in place of its first member.
+	var good []*vsdk.Share
+	var pick func(from int, set []*vsdk.Share)
+	pick = func(from int, set []*vsdk.Share) {
+		if len(set) == needed {
+			if fits(set) {
+				good = append([]*vsdk.Share(nil), set...)
+			}
+			return
+		}
+	next:
+		for i := from; i < len(shares) && good == nil; i++ {
+			if shares[i] == nil || shares[i].X == 0 {
+				continue
+			}
+			for _, in := range set {
+				if in.X == shares[i].X {
+					continue next
+				}
+			}
+			pick(i+1, append(set[:len(set):len(set)], shares[i]))
+		}
+	}
+	pick(0, nil)
+	if good == nil {
+		return 0
+	}
+	counted := map[byte]bool{}
+	for _, g := range good {
+		counted[g.X] = true
+	}
+	for _, sh := range shares {
+		if sh != nil && sh.X != 0 && !counted[sh.X] && fits(append([]*vsdk.Share{sh}, good[1:]...)) {
+			counted[sh.X] = true
+		}
+	}
+	return len(counted)
+}
+
+// readShare reads one vault's share of the key.
+func (c *Client) readShare(ctx context.Context, ep string, ref Ref, attToken string) (*vsdk.Share, error) {
+	vc, err := c.dial(ctx, ep, ref.MrenclaveHex, ref.AttServer, attToken)
+	if err != nil {
+		return nil, err
+	}
+	defer vc.Close()
+	raw, err := vc.ExportKey(ctx, ref.Handle)
+	if err != nil {
+		return nil, err
+	}
+	return vsdk.ShareFromBytes(raw)
+}
+
 func (c *Client) loadOnce(ctx context.Context, ref Ref, attToken string) ([]byte, error) {
 	threshold := ref.Threshold
 	if threshold <= 0 {
@@ -518,20 +618,9 @@ func (c *Client) loadOnce(ctx context.Context, ref Ref, attToken string) ([]byte
 		if len(shares) >= threshold {
 			break
 		}
-		vc, derr := c.dial(ctx, ep, ref.MrenclaveHex, ref.AttServer, attToken)
-		if derr != nil {
-			lastErr = derr
-			continue
-		}
-		raw, eerr := vc.ExportKey(ctx, ref.Handle)
-		vc.Close()
-		if eerr != nil {
-			lastErr = eerr
-			continue
-		}
-		sh, perr := vsdk.ShareFromBytes(raw)
-		if perr != nil {
-			lastErr = perr
+		sh, err := c.readShare(ctx, ep, ref, attToken)
+		if err != nil {
+			lastErr = err
 			continue
 		}
 		shares = append(shares, sh)

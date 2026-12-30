@@ -26,6 +26,9 @@ type MEKProvider interface {
 	// this way before anything is committed to it: Load would answer with the
 	// copy its creation left behind.
 	ReadVault(ctx context.Context, ref vaultmek.Ref) ([]byte, error)
+	// CheckVaults asks every vault of the key for its share, for the
+	// operator's check.
+	CheckVaults(ctx context.Context, ref vaultmek.Ref) (vaultmek.VaultCheck, error)
 	Unwrap(ctx context.Context, ref vaultmek.Ref, ciphertext, iv []byte) ([]byte, error)
 	// Regenerate re-creates the tenant's key (same material) at the next
 	// handle generation under a fresh grant — the renewal for the vault's
@@ -170,7 +173,7 @@ func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID, existingRef
 	if err != nil {
 		return false, ""
 	}
-	aged := ref.RotatedAt == 0 || time.Since(time.Unix(ref.RotatedAt, 0)) > mekRotateAfter
+	aged := rotationDue(ref)
 	moved := ref.MrenclaveHex != req.Constellation.Mrenclave ||
 		!sameEndpointSet(ref.Endpoints, req.Constellation.Endpoints)
 	if !aged && !moved {
@@ -195,6 +198,7 @@ func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID, existingRef
 	}
 	if rerr != nil {
 		log.Printf("tenantkey: rotation of %s skipped: %v", ref.Handle, rerr)
+		s.noteRotation(tenantID, rerr)
 		return false, ""
 	}
 	if serr := s.Store.SetTenantMekRef(ctx, tenantID, vaultmek.RefJSON(newRef)); serr != nil {
@@ -203,8 +207,10 @@ func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID, existingRef
 		// login adopts the new generation (Regenerate verifies the
 		// material matches before adopting an existing handle).
 		log.Printf("tenantkey: rotated %s -> %s but persisting the ref failed: %v", ref.Handle, newRef.Handle, serr)
+		s.noteRotation(tenantID, serr)
 		return false, ""
 	}
+	s.noteRotation(tenantID, nil)
 	log.Printf("tenantkey: rotated %s -> %s (aged=%t constellation_changed=%t)", ref.Handle, newRef.Handle, aged, moved)
 	return true, newRef.Handle
 }

@@ -124,6 +124,7 @@ func (s *Server) StartExpirySweep(ctx context.Context, interval time.Duration) {
 				// Link funding: withdraw what no link carries, remove links
 				// never funded.
 				s.sweepLinkBilling(ctx, time.Now().UTC())
+				s.recheckInstallMarker(ctx)
 				// A visitor's details on a request nobody decided.
 				if n, err := s.Store.ClearStaleRequestDetails(ctx, time.Now().Add(-requestDetailsRetention)); err != nil {
 					log.Printf("expiry sweep: request details: %v", err)

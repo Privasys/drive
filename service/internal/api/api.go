@@ -158,6 +158,16 @@ type Server struct {
 	// MarketIdentity, when set, replaces the app identity on Drive's own
 	// marketplace calls (tests).
 	MarketIdentity attrbilling.IdentityHeaders
+
+	// rotationFails holds each tenant whose key rotation keeps failing, for
+	// the operator (handleTenantKeyRecords). Since start only.
+	rotationMu    sync.Mutex
+	rotationFails map[string]rotationFailure
+
+	// markerState is where the bucket's install mark stands
+	// (installmarker.go).
+	markerMu    sync.Mutex
+	markerState string
 	// linkFundMu makes "no other link carries this billing grant" and
 	// storing the link that does one step (linkfunding.go).
 	linkFundMu sync.Mutex
@@ -471,6 +481,8 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /v1/admin/tenant-keys/pending", s.configureAuth(s.handleTenantKeysPending))
 	mux.Handle("POST /v1/admin/tenant-keys/resweep", s.configureAuth(s.handleTenantKeysResweep))
 	mux.Handle("GET /v1/admin/audit/summary", s.configureAuth(s.handleAuditSummary))
+	mux.Handle("GET /v1/admin/counts", s.configureAuth(s.handleOperatorCounts))
+	mux.Handle("POST /v1/admin/counts", s.configureAuth(s.handleOperatorCounts))
 	mux.Handle("GET /v1/admin/tenant-keys/records", s.configureAuth(s.handleTenantKeyRecords))
 	mux.Handle("POST /v1/admin/tenant-keys/records", s.configureAuth(s.handleTenantKeyRecords))
 	mux.Handle("GET /v1/shared", s.auth(s.handleSharedWithMe))

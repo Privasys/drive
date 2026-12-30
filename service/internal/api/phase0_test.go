@@ -241,6 +241,11 @@ type fakeMEKs struct {
 	vaultErr error
 }
 
+func (f *fakeMEKs) CheckVaults(ctx context.Context, ref vaultmek.Ref) (vaultmek.VaultCheck, error) {
+	_, err := f.ReadVault(ctx, ref)
+	return vaultmek.VaultCheck{Total: len(ref.Endpoints), Needed: ref.Threshold}, err
+}
+
 func (f *fakeMEKs) ReadVault(ctx context.Context, ref vaultmek.Ref) ([]byte, error) {
 	if f.vaultErr != nil {
 		return nil, f.vaultErr

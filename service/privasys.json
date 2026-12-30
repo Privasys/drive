@@ -1239,6 +1239,14 @@
             "inputSchema": { "type": "object", "properties": { "mrenclave": { "type": "string" } } }
         },
         {
+            "name": "instance_counts",
+            "title": "What this Drive holds",
+            "endpoint": "/v1/admin/counts",
+            "description": "Totals only: tenants, tenants with a vault key, tenants with files, files and bytes, and whether the bucket carries this install's mark. No ids. Instance operator (app owner/admin) only.",
+            "x-privasys": { "auth": "owner" },
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
             "name": "tenant_keys_resweep",
             "title": "Move tenant keys",
             "endpoint": "/v1/admin/tenant-keys/resweep",

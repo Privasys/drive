@@ -105,11 +105,11 @@ type configureRequest struct {
 	AppMessages *bool `json:"app_messages"`
 	// The user-bearer audience list, its log-only switch, and the web
 	// front's audience (see config.Config).
-	OIDCAudience        *string `json:"oidc_audience"`
-	OIDCAudienceLogOnly *bool   `json:"oidc_audience_log_only"`
-	AcceptApprovalTokens *bool `json:"accept_approval_tokens"`
-	UIAudience          *string `json:"ui_audience"`
-	UIClientID          *string `json:"ui_client_id"`
+	OIDCAudience         *string `json:"oidc_audience"`
+	OIDCAudienceLogOnly  *bool   `json:"oidc_audience_log_only"`
+	AcceptApprovalTokens *bool   `json:"accept_approval_tokens"`
+	UIAudience           *string `json:"ui_audience"`
+	UIClientID           *string `json:"ui_client_id"`
 	// OwnSubjects: see config.Config.
 	OwnSubjects *bool `json:"own_subjects"`
 	// Semantic-index embedding backend (see config.Config). The
@@ -129,6 +129,9 @@ type configureRequest struct {
 	ObjectBackend    *string `json:"object_backend"`
 	ObjectBucket     *string `json:"object_bucket"`
 	ObjectCredential *string `json:"object_credential"`
+	// NewInstall gives up what another install of this app left in the
+	// bucket (installmarker.go). It is an act, not a setting: never saved.
+	NewInstall bool `json:"new_install"`
 	// Escrowed-mode setup (sent via the API/CLI, not the portal form):
 	// the MEK_org vault reference and the recovery policy.
 	OrgMEKRef *string                `json:"org_mek_ref"`
@@ -256,11 +259,20 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request, p *Prin
 		httpError(w, http.StatusConflict, errors.New("operating mode is immutable once set (current: "+string(cur.Mode)+")"))
 		return
 	}
+	marker, err := s.checkInstallMarker(r.Context(), cfg, req.NewInstall)
+	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, errOtherInstallsBucket) {
+			status = http.StatusConflict
+		}
+		httpError(w, status, err)
+		return
+	}
 	if err := s.SetConfig(cfg); err != nil {
 		httpError(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "configured", "mode": cfg.Mode})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "configured", "mode": cfg.Mode, "install_marker": marker})
 }
 
 // configureAllowed requires an authenticated user principal (app grants

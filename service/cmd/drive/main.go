@@ -148,7 +148,7 @@ func serve(args []string) error {
 	}
 	gr := grants.New(db, dialect == store.DialectPostgres)
 
-	mek, err := loadMEK(*mekHex, *state, *dev)
+	mek, err := loadMEK(*mekHex, *state, *dev, func() (bool, error) { return holdsData(st, *state) })
 	if err != nil {
 		return err
 	}
@@ -310,7 +310,11 @@ func manifestPath() string {
 // the state dir, which on the platform is the sealed /data volume
 // (protected by the vault-backed, measurement-gated volume DEK).
 // Per-tenant vault-held MEKs supersede this instance-wide interim.
-func loadMEK(mekHex, stateDir string, dev bool) ([]byte, error) {
+//
+// used says whether this state already belongs to a Drive. A missing key is
+// then a loss, not a first boot: a new one would leave everything under the
+// old key unreadable, and hide why. Drive refuses to start instead.
+func loadMEK(mekHex, stateDir string, dev bool, used func() (bool, error)) ([]byte, error) {
 	if mekHex == "" {
 		mekHex = os.Getenv("DRIVE_MEK_HEX")
 	}
@@ -332,6 +336,11 @@ func loadMEK(mekHex, stateDir string, dev bool) ([]byte, error) {
 		return b, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
+	}
+	if was, err := used(); err != nil {
+		return nil, fmt.Errorf("no instance key at %s, and whether this is a first install could not be told: %w", mekPath, err)
+	} else if was {
+		return nil, fmt.Errorf("the instance key is missing at %s, but this disk already holds a Drive: not generating a new one, which would make its files unreadable. Restore the key file from the disk's backup", mekPath)
 	}
 	mek := make([]byte, 32)
 	if _, err := rand.Read(mek); err != nil {
@@ -364,4 +373,19 @@ func defaultAudience(appID string) string {
 		auds = append(auds, "app:"+id)
 	}
 	return strings.Join(auds, ",")
+}
+
+// holdsData reports whether a Drive already ran on this state: it was
+// configured, or its index has tenants. A saved configuration that cannot be
+// read is an error of its own.
+func holdsData(st *store.Store, stateDir string) (bool, error) {
+	cfg, err := config.Load(stateDir)
+	if err != nil {
+		return false, fmt.Errorf("the saved configuration is there but cannot be read: %w", err)
+	}
+	if cfg != nil {
+		return true, nil
+	}
+	c, err := st.InstanceCounts(context.Background())
+	return c.Tenants > 0, err
 }

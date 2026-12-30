@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,5 +74,77 @@ func TestResweepUnreadableNewKeyCommitsNothing(t *testing.T) {
 	}
 	if ref, _ := srv.Store.TenantMekRef(context.Background(), tenantID); !strings.Contains(ref, sweepOldHandle) {
 		t.Fatalf("the tenant moved: %s", ref)
+	}
+}
+
+// Restore and fresh start, the last lines of defence, commit nothing either
+// when the vaults do not serve the new key.
+func TestRestoreAndFreshStartReadTheNewKeyFromItsVaults(t *testing.T) {
+	mek := sha256.Sum256([]byte("vault-held-tenant-mek"))
+	fake := &fakeMEKs{mek: mek[:]}
+	var srv *Server
+	ts := newFullServer(t, func(s *Server) { s.MEKs = fake; srv = s })
+	_, body := doJSON(t, "POST", ts.URL+"/v1/me/tenant", devAuth, "")
+	var tenant struct{ ID string }
+	_ = json.Unmarshal(body, &tenant)
+	if resp, b := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, provisionBody(user1Handle)); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("set-up: %d %s", resp.StatusCode, b)
+	}
+	before, _ := srv.Store.TenantMekRef(context.Background(), tenant.ID)
+	unmoved := func(what string, resp *http.Response, b []byte) {
+		t.Helper()
+		if resp.StatusCode < 400 {
+			t.Fatalf("%s onto a key no vault serves: %d %s", what, resp.StatusCode, b)
+		}
+		if ref, _ := srv.Store.TenantMekRef(context.Background(), tenant.ID); ref != before {
+			t.Fatalf("%s moved the tenant: %s", what, ref)
+		}
+	}
+	fake.vaultErr = errors.New("only 0/2 shares recovered")
+	restore := strings.TrimSuffix(provisionBody(user1Handle), "}") + `,"recovered_mek_b64":"` + base64.StdEncoding.EncodeToString(mek[:]) + `"}`
+	resp, b := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key/revault", devAuth, restore)
+	unmoved("restore", resp, b)
+	fake.lost, fake.regenErr = user1Handle, errors.New("cannot read the current key")
+	resp, b = doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, provisionBody(user1Handle))
+	unmoved("fresh start", resp, b)
+
+	fake.vaultErr = nil
+	if resp, b := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, provisionBody(user1Handle)); resp.StatusCode != http.StatusCreated ||
+		!strings.Contains(string(b), `"fresh_start":true`) {
+		t.Fatalf("fresh start once the vaults serve the key: %d %s", resp.StatusCode, b)
+	}
+}
+
+// A rotation that keeps failing shows in the operator's key records, and
+// leaves them once one succeeds.
+func TestFailedRotationsShowInTheRecords(t *testing.T) {
+	mek := sha256.Sum256([]byte("vault-held-tenant-mek"))
+	fake := &fakeMEKs{mek: mek[:]}
+	var srv *Server
+	ts := newFullServer(t, func(s *Server) { s.MEKs = fake; srv = s })
+	_, _ = doJSON(t, "POST", ts.URL+"/v1/me/tenant", devAuth, "")
+	rearm := func() {
+		t.Helper()
+		if resp, b := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, provisionBody(user1Handle)); resp.StatusCode >= 400 {
+			t.Fatalf("key: %d %s", resp.StatusCode, b)
+		}
+	}
+	rearm() // set-up
+	fake.regenErr = errors.New("the vaults refused the grant")
+	rearm()
+	rearm()
+	f := srv.rotationFailures()
+	if len(f) != 1 {
+		t.Fatalf("failures = %v, want one tenant", f)
+	}
+	for id, one := range f {
+		if one.Count != 2 || !strings.Contains(one.Error, "refused the grant") || len(id) > 8 {
+			t.Fatalf("%s: %+v", id, one)
+		}
+	}
+	fake.regenErr = nil
+	rearm()
+	if f := srv.rotationFailures(); len(f) != 0 {
+		t.Fatalf("after a success: %v", f)
 	}
 }
