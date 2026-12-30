@@ -108,6 +108,9 @@ type Client struct {
 	mu   sync.RWMutex
 	meks map[string][]byte // handle -> MEK, in-memory only
 
+	// shareReader replaces readShare in tests.
+	shareReader func(ctx context.Context, ep string, ref Ref, attToken string) (*vsdk.Share, error)
+
 	// fails paces retries of a failing key (by handle) and of a failing
 	// token refresh (key ""), see backoff.go; refreshMu lets one refresh
 	// run at a time.
@@ -367,7 +370,7 @@ func (c *Client) Regenerate(ctx context.Context, ref Ref, b Bundle) (Ref, error)
 		// it only if it reconstructs to the SAME material (a partial earlier
 		// create mixed with this attempt's shares would not).
 		if strings.Contains(strings.ToLower(cerr.Error()), "exist") {
-			if got, lerr := c.loadOnce(ctx, newRef, b.AttToken); lerr == nil && subtle.ConstantTimeCompare(got, mek) == 1 {
+			if got, lerr := c.loadOnce(ctx, newRef, b.AttToken, nil); lerr == nil && subtle.ConstantTimeCompare(got, mek) == 1 {
 				c.mu.Lock()
 				c.meks[newHandle] = mek
 				c.mu.Unlock()
@@ -434,7 +437,9 @@ func (c *Client) unwrapOnce(ctx context.Context, ref Ref, attToken string, ciphe
 // Load returns the MEK for a persisted Ref, reading shares back from
 // the constellation on first use (the app TEE holds ExportKey) and
 // caching the result in memory.
-func (c *Client) Load(ctx context.Context, ref Ref) ([]byte, error) {
+func (c *Client) Load(ctx context.Context, ref Ref) ([]byte, error) { return c.load(ctx, ref, nil) }
+
+func (c *Client) load(ctx context.Context, ref Ref, fits func([]byte) bool) ([]byte, error) {
 	c.mu.RLock()
 	if mek, ok := c.meks[ref.Handle]; ok {
 		c.mu.RUnlock()
@@ -453,7 +458,7 @@ func (c *Client) Load(ctx context.Context, ref Ref) ([]byte, error) {
 	if ft := c.cachedFreshToken(time.Now().Unix()); ft != "" {
 		tok = ft
 	}
-	mek, err := c.loadOnce(ctx, ref, tok)
+	mek, err := c.loadOnce(ctx, ref, tok, fits)
 	if err != nil && !PrincipalMismatch(err) {
 		// The stored token expires ~15 min after the last re-arm; with a
 		// refresher configured the client self-heals instead of failing
@@ -463,7 +468,7 @@ func (c *Client) Load(ctx context.Context, ref Ref) ([]byte, error) {
 		if rerr != nil {
 			err = fmt.Errorf("%v (token self-heal failed: %v)", err, rerr)
 		} else if ft != "" && ft != tok {
-			mek, err = c.loadOnce(ctx, ref, ft)
+			mek, err = c.loadOnce(ctx, ref, ft, fits)
 		}
 	}
 	if err != nil {
@@ -486,13 +491,13 @@ func (c *Client) ReadVault(ctx context.Context, ref Ref) ([]byte, error) {
 	if ft := c.cachedFreshToken(time.Now().Unix()); ft != "" {
 		tok = ft
 	}
-	mek, err := c.loadOnce(ctx, ref, tok)
+	mek, err := c.loadOnce(ctx, ref, tok, nil)
 	if err != nil && !PrincipalMismatch(err) {
 		ft, rerr := c.refreshToken(ctx)
 		if rerr != nil {
 			err = fmt.Errorf("%v (token self-heal failed: %v)", err, rerr)
 		} else if ft != "" && ft != tok {
-			mek, err = c.loadOnce(ctx, ref, ft)
+			mek, err = c.loadOnce(ctx, ref, ft, nil)
 		}
 	}
 	if err != nil {
@@ -546,47 +551,10 @@ func (c *Client) CheckVaults(ctx context.Context, ref Ref) (VaultCheck, error) {
 // mek. A share is known by its number: one that several vaults return is one
 // share, and counts once.
 func fittingShares(shares []*vsdk.Share, needed int, mek []byte) int {
-	if needed <= 0 {
-		return 0
-	}
-	fits := func(set []*vsdk.Share) bool {
-		got, err := vsdk.ShamirReconstruct(set)
-		return err == nil && subtle.ConstantTimeCompare(got, mek) == 1
-	}
-	// A set that opens the key, each share with its own number: then every
-	// number not in it is tried in place of its first member.
-	var good []*vsdk.Share
-	var pick func(from int, set []*vsdk.Share)
-	pick = func(from int, set []*vsdk.Share) {
-		if len(set) == needed {
-			if fits(set) {
-				good = append([]*vsdk.Share(nil), set...)
-			}
-			return
-		}
-	next:
-		for i := from; i < len(shares) && good == nil; i++ {
-			if shares[i] == nil || shares[i].X == 0 {
-				continue
-			}
-			for _, in := range set {
-				if in.X == shares[i].X {
-					continue next
-				}
-			}
-			pick(i+1, append(set[:len(set):len(set)], shares[i]))
-		}
-	}
-	pick(0, nil)
-	if good == nil {
-		return 0
-	}
+	_, good := findKey(shares, needed, func(k []byte) bool { return subtle.ConstantTimeCompare(k, mek) == 1 })
 	counted := map[byte]bool{}
-	for _, g := range good {
-		counted[g.X] = true
-	}
 	for _, sh := range shares {
-		if sh != nil && sh.X != 0 && !counted[sh.X] && fits(append([]*vsdk.Share{sh}, good[1:]...)) {
+		if belongs(sh, good, mek) {
 			counted[sh.X] = true
 		}
 	}
@@ -607,10 +575,13 @@ func (c *Client) readShare(ctx context.Context, ep string, ref Ref, attToken str
 	return vsdk.ShareFromBytes(raw)
 }
 
-func (c *Client) loadOnce(ctx context.Context, ref Ref, attToken string) ([]byte, error) {
+func (c *Client) loadOnce(ctx context.Context, ref Ref, attToken string, fits func([]byte) bool) ([]byte, error) {
 	threshold := ref.Threshold
 	if threshold <= 0 {
 		threshold = (len(ref.Endpoints) + 1) / 2
+	}
+	if fits != nil {
+		return c.loadFitting(ctx, ref, attToken, threshold, fits)
 	}
 	var shares []*vsdk.Share
 	var lastErr error

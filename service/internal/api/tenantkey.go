@@ -21,6 +21,9 @@ import (
 type MEKProvider interface {
 	Provision(ctx context.Context, b vaultmek.Bundle) (vaultmek.Ref, error)
 	Load(ctx context.Context, ref vaultmek.Ref) ([]byte, error)
+	// LoadFitting is Load for a key in use: it is accepted only when fits
+	// says it opens the tenant's content (tenantkeyfit.go).
+	LoadFitting(ctx context.Context, ref vaultmek.Ref, fits func(mek []byte) bool) ([]byte, error)
 	// ReadVault reads the key from its vaults even when it is held in memory,
 	// and refuses one that differs from the key held. Every new key is read
 	// this way before anything is committed to it: Load would answer with the
@@ -125,7 +128,7 @@ func (s *Server) tenantMEK(ctx context.Context, tenantID string) ([]byte, error)
 	if perr != nil {
 		return nil, perr
 	}
-	mek, lerr := s.MEKs.Load(ctx, r)
+	mek, lerr := s.loadTenantKey(ctx, tenantID, r)
 	if lerr != nil {
 		// A tenant with a vault ref whose Load fails is recoverable by
 		// re-arming (the wallet does this on login; the stored
@@ -151,7 +154,7 @@ func (s *Server) rearmTenantKey(ctx context.Context, tenantID, existingRef, attT
 			return "", http.StatusInternalServerError, err
 		}
 	}
-	if _, err := s.MEKs.Load(ctx, ref); err != nil {
+	if _, err := s.loadTenantKey(ctx, tenantID, ref); err != nil {
 		return "", http.StatusBadGateway, err
 	}
 	// The enclave just opened the key, so it is a principal: record the

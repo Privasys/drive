@@ -1220,3 +1220,38 @@ func auditTime(v any) time.Time {
 	}
 	return time.Time{}
 }
+
+// SampleWrappedCEKs returns up to limit of a tenant's wrapped file keys, the
+// oldest first: what a loaded tenant key is tested on. Revisions are sampled
+// when no current file has one.
+func (s *Store) SampleWrappedCEKs(ctx context.Context, tenantID string, limit int) ([][]byte, error) {
+	for _, q := range []string{
+		`SELECT wrapped_cek FROM nodes WHERE tenant_id = ? AND wrapped_cek IS NOT NULL ORDER BY created_at, id LIMIT ?`,
+		`SELECT wrapped_cek FROM file_versions WHERE tenant_id = ? AND wrapped_cek IS NOT NULL ORDER BY node_id, rev LIMIT ?`,
+	} {
+		out, err := s.sampleCEKs(ctx, q, tenantID, limit)
+		if err != nil || len(out) > 0 {
+			return out, err
+		}
+	}
+	return nil, nil
+}
+
+func (s *Store) sampleCEKs(ctx context.Context, q, tenantID string, limit int) ([][]byte, error) {
+	rows, err := s.DB.QueryContext(ctx, s.q(q), tenantID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out [][]byte
+	for rows.Next() {
+		var w []byte
+		if err := rows.Scan(&w); err != nil {
+			return nil, err
+		}
+		if len(w) > 0 {
+			out = append(out, w)
+		}
+	}
+	return out, rows.Err()
+}

@@ -245,6 +245,12 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 	if dryRun {
 		// The operator's check that the vaults still serve this key: Load
 		// would answer from memory, which proves nothing about them.
+		// The key is held first, tested on the tenant's content, so the
+		// vaults are compared with the right one.
+		if _, err := s.loadTenantKey(ctx, item.TenantID, oldRef); err != nil {
+			out.Error = "load current MEK: " + err.Error()
+			return out
+		}
 		check, err := s.MEKs.CheckVaults(ctx, oldRef)
 		out.Vaults = &check
 		if err != nil {
@@ -258,7 +264,7 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 	// Read the outgoing MEK while its constellation still serves it. This is
 	// the app's own TEE principal exercising ExportKey — the same read that
 	// happens after a restart — so no owner has to be present.
-	oldMEK, err := s.MEKs.Load(ctx, oldRef)
+	oldMEK, err := s.loadTenantKey(ctx, item.TenantID, oldRef)
 	if err != nil {
 		out.Error = "load current MEK: " + err.Error()
 		return out

@@ -246,6 +246,15 @@ func (f *fakeMEKs) CheckVaults(ctx context.Context, ref vaultmek.Ref) (vaultmek.
 	return vaultmek.VaultCheck{Total: len(ref.Endpoints), Needed: ref.Threshold}, err
 }
 
+// LoadFitting refuses a key that does not fit, as the client does.
+func (f *fakeMEKs) LoadFitting(ctx context.Context, ref vaultmek.Ref, fits func([]byte) bool) ([]byte, error) {
+	mek, err := f.Load(ctx, ref)
+	if err == nil && !fits(mek) {
+		return nil, vaultmek.ErrKeyDoesNotFit
+	}
+	return mek, err
+}
+
 func (f *fakeMEKs) ReadVault(ctx context.Context, ref vaultmek.Ref) ([]byte, error) {
 	if f.vaultErr != nil {
 		return nil, f.vaultErr

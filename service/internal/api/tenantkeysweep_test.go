@@ -40,6 +40,14 @@ func (f *perHandleMEKs) CheckVaults(ctx context.Context, ref vaultmek.Ref) (vaul
 	return chk, err
 }
 
+func (f *perHandleMEKs) LoadFitting(ctx context.Context, ref vaultmek.Ref, fits func([]byte) bool) ([]byte, error) {
+	mek, err := f.Load(ctx, ref)
+	if err == nil && !fits(mek) {
+		return nil, vaultmek.ErrKeyDoesNotFit
+	}
+	return mek, err
+}
+
 func (f *perHandleMEKs) ReadVault(ctx context.Context, ref vaultmek.Ref) ([]byte, error) {
 	if ref.Handle == f.vaultErrFor {
 		return nil, fmt.Errorf("vaults do not serve %s", ref.Handle)
