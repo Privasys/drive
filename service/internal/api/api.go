@@ -816,7 +816,38 @@ func (s *Server) verifyAttestedAssistant(r *http.Request) (*Principal, error) {
 	if sub == "" && !isAssistantCatalogueRequest(r) {
 		return nil, errors.New("missing acting subject (spend token or on-behalf-of)")
 	}
+	logNamedByHeader(r, appID)
 	return &Principal{Sub: sub, Via: viaAssistant}, nil
+}
+
+// logNamedByHeader records that an accepted assistant named the person it acts
+// for with the transitional on-behalf-of header, so its removal can wait until
+// nobody relies on it. It logs the route's pattern (a tool's name is the
+// caller's text), the app the runtime verified, whether a spend token named a
+// payer too and whether the two agree. It never logs either subject.
+func logNamedByHeader(r *http.Request, appID string) {
+	named := strings.TrimSpace(r.Header.Get(onBehalfOfHeader))
+	if named == "" {
+		return
+	}
+	app := strings.TrimPrefix(grants.NormaliseAppSubject(grants.SubjectApp+appID), grants.SubjectApp)
+	if app == "" {
+		app = "unnamed"
+	}
+	route := r.Pattern
+	if route == "" {
+		route = "unknown"
+	}
+	payer := strings.TrimSpace(r.Header.Get(payerHeader))
+	if payer == "" {
+		log.Printf("assistant: on-behalf-of header, app=%s route=%q spend_token=no", app, route)
+		return
+	}
+	match := "no"
+	if payer == named {
+		match = "yes"
+	}
+	log.Printf("assistant: on-behalf-of header, app=%s route=%q spend_token=yes match=%s", app, route, match)
 }
 
 // assistantActingSubject names the user an assistant enclave acts for: the
@@ -827,11 +858,7 @@ func assistantActingSubject(r *http.Request) string {
 	if sub := strings.TrimSpace(r.Header.Get(payerHeader)); sub != "" {
 		return sub
 	}
-	if sub := strings.TrimSpace(r.Header.Get(onBehalfOfHeader)); sub != "" {
-		log.Printf("assistant: legacy on-behalf-of subject (no spend token) on %s %s", r.Method, r.URL.Path)
-		return sub
-	}
-	return ""
+	return strings.TrimSpace(r.Header.Get(onBehalfOfHeader))
 }
 
 // assistantMeasurementAllowed reports whether the verified peer (its app id,
@@ -1984,6 +2011,11 @@ func loggingMiddleware(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		start := time.Now()
 		next.ServeHTTP(rec, r)
+		// The host asks these every few seconds. Logged only when they fail,
+		// so they do not push everything else out of the captured log.
+		if rec.status == http.StatusOK && (r.URL.Path == "/health" || r.URL.Path == "/readiness") {
+			return
+		}
 		log.Printf("%s %s -> %d (%s)", r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
 	})
 }
