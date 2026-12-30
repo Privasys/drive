@@ -3,6 +3,7 @@ package vaultmek
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -331,21 +332,63 @@ func TestARefusedMeasurementIsReportedWhenNothingFits(t *testing.T) {
 	}
 }
 
-// A key that carries its policy never takes a share made earlier, though it
-// fits: that share holds the policy of its own creation.
-func TestACarriedPolicyPassesOverSharesMadeEarlier(t *testing.T) {
-	mek, own := splitKey(t, 7)
+// A generation left half-made is finished only when the shares that are there
+// hold exactly the policy that is carried: they keep that of their creation.
+func TestAHalfMadeGenerationIsFinishedOnlyUnderTheCarriedPolicy(t *testing.T) {
 	const next = "apps.privasys.org/a/data/b/mek/v2"
-	g := &genSet{shares: map[string]*vsdk.Share{next + " v0": own[0]}, says: map[string]error{}}
-	old := Ref{Handle: oldHandle, Endpoints: fourEndpoints, Threshold: 2}
-	b := Bundle{Grant: "g", MrenclaveHex: knownBuild, Endpoints: fourEndpoints, Threshold: 2, CarryFrom: &old}
-	c := g.client(mek)
-	ref := Ref{Handle: next, Endpoints: fourEndpoints, Threshold: 2}
-	if _, err := c.finishShares(context.Background(), b, ref, mek); !errors.Is(err, errGenerationBlocked) || len(g.shares) != 1 {
-		t.Fatalf("%v, %d shares", err, len(g.shares))
+	const carried = `{"principals":{"tees":[]}}`
+	for name, c := range map[string]struct {
+		policy  string
+		version uint32
+		err     error
+		blocked bool
+		shares  int // on the vaults afterwards
+	}{
+		"the same policy": {policy: carried, version: 3, shares: 4},
+		"another policy":  {policy: `{"principals":{"tees":[1]}}`, version: 3, blocked: true, shares: 1},
+		"another version": {policy: carried, version: 2, blocked: true, shares: 1},
+		"no answer":       {err: errors.New("connection refused"), shares: 1},
+	} {
+		mek, own := splitKey(t, 7)
+		g := &genSet{shares: map[string]*vsdk.Share{next + " v0": own[0]}, says: map[string]error{}}
+		cl := g.client(mek)
+		cl.carrier = func(context.Context, Ref, []byte) (vsdk.Renewal, error) {
+			return vsdk.Renewal{Policy: json.RawMessage(carried), PolicyVersion: 3}, nil
+		}
+		cl.policyReader = func(_ context.Context, ep string, _ Ref, _ string) (json.RawMessage, uint32, error) {
+			if ep != "v0" {
+				t.Errorf("%s: %s holds no share and was asked", name, ep)
+			}
+			return json.RawMessage(c.policy), c.version, c.err
+		}
+		old := Ref{Handle: oldHandle, Endpoints: fourEndpoints, Threshold: 2}
+		b := Bundle{Grant: "g", MrenclaveHex: knownBuild, Endpoints: fourEndpoints, Threshold: 2, CarryFrom: &old}
+		_, err := cl.finishShares(context.Background(), b, Ref{Handle: next, Endpoints: fourEndpoints, Threshold: 2}, mek)
+		if (err == nil) != (c.shares == 4) || errors.Is(err, errGenerationBlocked) != c.blocked || len(g.shares) != c.shares {
+			t.Errorf("%s: %v, %d shares", name, err, len(g.shares))
+		}
 	}
-	b.CarryFrom = nil
-	if n, err := c.finishShares(context.Background(), b, ref, mek); err != nil || n != 1 || len(g.shares) != 4 {
-		t.Fatalf("a sign-in: %d, %v, %d shares", n, err, len(g.shares))
+}
+
+// A key whose rules take no bound approval is not renewed.
+func TestOnlyAKeyWithBoundApprovalsCarriesItsPolicy(t *testing.T) {
+	policy := func(binding int) json.RawMessage {
+		p := vsdk.KeyPolicy{Operations: []vsdk.OperationRule{{
+			Ops:      []vsdk.Operation{vsdk.OpUpdatePolicy},
+			Requires: []vsdk.Condition{{OidcStepUp: &vsdk.OidcStepUpCond{Binding: uint8(binding)}}},
+		}}}
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if err := mayCarry(oldHandle, policy(2)); err != nil {
+		t.Errorf("binding 2: %v", err)
+	}
+	for name, p := range map[string]json.RawMessage{"binding 1": policy(1), "no rule": json.RawMessage(`{}`), "not a policy": json.RawMessage(`[]`)} {
+		if mayCarry(oldHandle, p) == nil {
+			t.Errorf("%s: carried", name)
+		}
 	}
 }

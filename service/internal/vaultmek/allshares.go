@@ -1,6 +1,7 @@
 package vaultmek
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -147,12 +148,12 @@ const maxBlockedGenerations = 3
 func (c *Client) finishShares(ctx context.Context, b Bundle, ref Ref, mek []byte) (int, error) {
 	answers := c.readAll(ctx, ref, b.AttToken)
 	var have []*vsdk.Share
-	var missing []string
+	var holders, missing []string
 	deleted := ""
 	for _, a := range answers {
 		switch {
 		case a.err == nil:
-			have = append(have, a.sh)
+			have, holders = append(have, a.sh), append(holders, a.ep)
 		case keyNotFound(a.err):
 			missing = append(missing, a.ep)
 		case keyDeleted(a.err):
@@ -165,10 +166,22 @@ func (c *Client) finishShares(ctx context.Context, b Bundle, ref Ref, mek []byte
 	if deleted != "" {
 		return 0, fmt.Errorf("vaultmek: %s: %w: deleted on %s", ref.Handle, errGenerationBlocked, deleted)
 	}
-	if b.CarryFrom != nil && len(have) > 0 {
+	renewal, err := c.renewalOf(ctx, b, mek)
+	if err != nil {
+		return 0, err
+	}
+	if renewal != nil {
 		// Shares made earlier hold the policy of their own creation, and a
 		// key that carries its policy must hold it on every vault.
-		return 0, fmt.Errorf("vaultmek: %s: %w: it holds shares of an earlier attempt", ref.Handle, errGenerationBlocked)
+		for _, ep := range holders {
+			p, v, err := c.policyAt(ctx, ep, ref, b.AttToken)
+			if err != nil {
+				return 0, err
+			}
+			if v != renewal.PolicyVersion || !bytes.Equal(p, renewal.Policy) {
+				return 0, fmt.Errorf("vaultmek: %s: %w: %s holds a share with another policy", ref.Handle, errGenerationBlocked, ep)
+			}
+		}
 	}
 	all, err := completeShares(mek, have, ref.needed(), len(ref.Endpoints))
 	if err != nil {
@@ -176,10 +189,6 @@ func (c *Client) finishShares(ctx context.Context, b Bundle, ref Ref, mek []byte
 	}
 	if len(missing) == 0 {
 		return len(have), nil
-	}
-	renewal, err := c.renewalOf(ctx, b, mek)
-	if err != nil {
-		return 0, err
 	}
 	create := c.createShare
 	if c.shareCreator != nil {

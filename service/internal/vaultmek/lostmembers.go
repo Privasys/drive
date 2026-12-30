@@ -14,11 +14,27 @@ var ErrLostNotMember = errors.New("vaultmek: a member named as lost is not one o
 // the key's members.
 var ErrTooFewCovered = errors.New("vaultmek: too few of this key's vaults remain once the lost ones are left out")
 
+// Leaving splits endpoints into those that stay and those that lost names.
+func Leaving(endpoints, lost []string) (stay, gone []string) {
+	marked := map[string]bool{}
+	for _, ep := range lost {
+		marked[strings.TrimSpace(ep)] = true
+	}
+	for _, ep := range endpoints {
+		if marked[strings.TrimSpace(ep)] {
+			gone = append(gone, ep)
+		} else {
+			stay = append(stay, ep)
+		}
+	}
+	return stay, gone
+}
+
 // WithoutLost returns the key's ref with the members the platform marks as
-// lost left out, for a measurement approval that must not wait on a vault
-// that is gone. lost names endpoints exactly as the ref holds them. Nothing
-// is inferred from a failed dial: a member not named here is still dialled,
-// and still fails the approval if it does not answer. The members that remain
+// lost left out, for a measurement approval or a renewal that must not wait on
+// a vault that is gone. lost names endpoints exactly as the ref holds them.
+// Nothing is inferred from a failed dial: a member not named here is still
+// dialled, and still fails the approval if it does not answer. The members that remain
 // must be at least max(threshold, 2) and a strict majority of the key's
 // distinct members, or the approval is refused.
 func WithoutLost(ref Ref, lost []string) (Ref, []string, error) {

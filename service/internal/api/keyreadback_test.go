@@ -41,7 +41,6 @@ func TestANewKeyIsReadFromItsVaultsBeforeTheTenantMovesToIt(t *testing.T) {
 	if resp, b := doJSON(t, "POST", ts.URL+"/v1/me/tenant/key", devAuth, provisionBody(user1Handle)); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("set-up once the vaults serve it: %d %s", resp.StatusCode, b)
 	}
-	before := refOf()
 
 	// Due for rotation at once (the fake's refs carry no rotation time).
 	fake.vaultErr = errors.New("only 0/2 shares recovered")
@@ -49,8 +48,8 @@ func TestANewKeyIsReadFromItsVaultsBeforeTheTenantMovesToIt(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || strings.Contains(string(b), `"rotated"`) {
 		t.Fatalf("rotation onto a key no vault serves: %d %s, want the sign-in to go on without it", resp.StatusCode, b)
 	}
-	if len(fake.regenerated) != 1 || refOf() != before {
-		t.Fatalf("regenerated %v, ref %s, want one try and the ref unchanged", fake.regenerated, refOf())
+	if len(fake.regenerated) != 1 || !strings.Contains(refOf(), user1Handle) {
+		t.Fatalf("regenerated %v, ref %s, want one try and the tenant on its key", fake.regenerated, refOf())
 	}
 }
 

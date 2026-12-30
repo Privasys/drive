@@ -32,14 +32,9 @@ func (c *Client) ReadStoredPolicy(ctx context.Context, ref Ref) (json.RawMessage
 		version uint32
 	)
 	for _, ep := range ref.Endpoints {
-		vc, err := c.dial(ctx, ep, ref.MrenclaveHex, ref.AttServer, tok)
+		raw, v, err := c.policyAt(ctx, ep, ref, tok)
 		if err != nil {
-			return nil, 0, fmt.Errorf("vaultmek: stored policy: dial %s: %w", ep, err)
-		}
-		raw, v, rerr := vc.GetPolicyRaw(ctx, ref.Handle)
-		vc.Close()
-		if rerr != nil {
-			return nil, 0, fmt.Errorf("vaultmek: stored policy: read on %s: %w", ep, rerr)
+			return nil, 0, err
 		}
 		if policy == nil {
 			policy, version = raw, v
@@ -51,6 +46,23 @@ func (c *Client) ReadStoredPolicy(ctx context.Context, ref Ref) (json.RawMessage
 		return nil, 0, fmt.Errorf("vaultmek: stored policy: the key has no vaults")
 	}
 	return policy, version, nil
+}
+
+// policyAt reads the policy one vault holds for the key.
+func (c *Client) policyAt(ctx context.Context, ep string, ref Ref, attToken string) (json.RawMessage, uint32, error) {
+	if c.policyReader != nil {
+		return c.policyReader(ctx, ep, ref, attToken)
+	}
+	vc, err := c.dial(ctx, ep, ref.MrenclaveHex, ref.AttServer, attToken)
+	if err != nil {
+		return nil, 0, fmt.Errorf("vaultmek: stored policy: dial %s: %w", ep, err)
+	}
+	defer vc.Close()
+	raw, v, err := vc.GetPolicyRaw(ctx, ref.Handle)
+	if err != nil {
+		return nil, 0, fmt.Errorf("vaultmek: stored policy: read on %s: %w", ep, err)
+	}
+	return raw, v, nil
 }
 
 // unionTees returns cur with every principal of add that it does not

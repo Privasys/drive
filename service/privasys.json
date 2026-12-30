@@ -1250,7 +1250,7 @@
             "name": "tenant_keys_renew",
             "title": "Renew tenant keys that are due",
             "endpoint": "/v1/admin/tenant-keys/renew",
-            "description": "Renew the keys of people who do not sign in, before they end: the same key, with the policy it has, at its next handle. Only keys that are due; with before_platform_update, every key made more than 7 days ago. The key stays on its vaults. Each item brings tenant_id, an operator-fetched grant and its attestation_token, and nothing else; the person finds an entry in their history. Instance operator (app owner/admin) only.",
+            "description": "Renew the keys of people who do not sign in, before they end: the same key, with the policy it has, at its next handle. Only keys that are due; with before_platform_update, every key made more than 7 days ago. The key stays on its vaults. Each item brings tenant_id, an operator-fetched grant and its attestation_token, and lost_endpoints for vaults the platform marks as lost; the person finds an entry in their history. Instance operator (app owner/admin) only.",
             "x-privasys": { "auth": "owner" },
             "inputSchema": { "type": "object", "properties": { "items": { "type": "array" }, "before_platform_update": { "type": "boolean" } }, "required": ["items"] }
         },

@@ -69,15 +69,8 @@ func (c *Client) carriedRenewal(ctx context.Context, src Ref, secret []byte) (vs
 	if policy == nil {
 		return vsdk.Renewal{}, fmt.Errorf("vaultmek: carry: the source ref has no vaults")
 	}
-	// Carrying keeps the key's rules. A key without binding-2 approvals is
-	// moved to get them, so carrying its rules would defeat the move: it
-	// takes the grant's policy instead, when its owner signs in.
-	var typed vsdk.KeyPolicy
-	if err := json.Unmarshal(policy, &typed); err != nil {
-		return vsdk.Renewal{}, fmt.Errorf("vaultmek: carry: parse source policy: %w", err)
-	}
-	if !NeedsBindingV2(typed) {
-		return vsdk.Renewal{}, fmt.Errorf("vaultmek: carry: %s takes no binding-2 approvals; its owner has to sign in, so that the new key gets them", src.Handle)
+	if err := mayCarry(src.Handle, policy); err != nil {
+		return vsdk.Renewal{}, err
 	}
 	if billingID == "" {
 		// A vault from before the identity call: its billing id is the
@@ -98,4 +91,18 @@ func (c *Client) carriedRenewal(ctx context.Context, src Ref, secret []byte) (vs
 		SourceBillingID: billingID, KeyCheck: &kc,
 		CarriedExportable: &info.Exportable, CarriedKeyType: info.KeyType,
 	}, nil
+}
+
+// mayCarry says whether a new generation may keep this policy. Only binding-2
+// approvals are taken for a change of a key's rules, so a key without them is
+// not renewed: its owner exports it and restores it under a new one.
+func mayCarry(handle string, policy json.RawMessage) error {
+	var typed vsdk.KeyPolicy
+	if err := json.Unmarshal(policy, &typed); err != nil {
+		return fmt.Errorf("vaultmek: carry: parse source policy: %w", err)
+	}
+	if !NeedsBindingV2(typed) {
+		return fmt.Errorf("vaultmek: carry: %s takes no binding-2 approvals; its owner has to export it and restore it under a new key", handle)
+	}
+	return nil
 }

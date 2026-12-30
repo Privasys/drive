@@ -268,3 +268,82 @@ func TestTheOperatorRenewsAKeyItsOwnerDoesNot(t *testing.T) {
 		t.Errorf("a key that is not due was touched")
 	}
 }
+
+// A renewal by the person's own client keeps the key's policy as strictly as
+// the operator's, and both leave out the vaults that are marked as lost, within
+// the limits of a group.
+func TestARenewalKeepsThePolicyAndLeavesLostVaultsOut(t *testing.T) {
+	four := []string{"v:1", "v:2", "v:3", "v:4"}
+	for name, c := range map[string]struct {
+		named []string // the group in the request
+		lost  []string
+		fresh bool     // the key is not due
+		other bool     // the new key holds another policy
+		on    []string // where the key is afterwards; nil when it stays
+		says  string
+	}{
+		"its own group":                       {named: four, on: four},
+		"another policy on the new key":       {named: four, other: true, says: "is not the one of"},
+		"one lost, still named":               {named: four, lost: four[3:], on: four[:3]},
+		"one lost, no longer named":           {named: four[:3], lost: four[3:], on: four[:3]},
+		"one lost, not due":                   {named: four[:3], lost: four[3:], fresh: true},
+		"one lost, to another group":          {named: []string{"x:1", "x:2", "x:3"}, lost: four[3:], fresh: true, on: []string{"x:1", "x:2", "x:3"}},
+		"two lost: half is not enough":        {named: four, lost: four[2:], says: "too few of this key's vaults"},
+		"a lost vault that is not of the key": {named: four, lost: []string{"y:1"}, on: four},
+	} {
+		for _, byOperator := range []bool{false, true} {
+			if byOperator && c.fresh {
+				continue // it moves no key, and asks for one that is due
+			}
+			t.Run(fmt.Sprintf("%s/operator %t", name, byOperator), func(t *testing.T) {
+				ts, srv := newTestServer(t)
+				base := newPerHandleMEKs()
+				mek := base.seed(sweepOldHandle)
+				fake := &renewMEKs{recorderMEKs: &recorderMEKs{perHandleMEKs: base}}
+				if c.other {
+					fake.other = map[string]string{sweepNewHandle: `{"principals":{"tees":["more"]}}`}
+				}
+				srv.MEKs = fake
+				tenantID := createTenantForSweep(t, ts)
+				ref := vaultmek.Ref{Handle: sweepOldHandle, Endpoints: four, MrenclaveHex: "00", Threshold: 2,
+					Policy: json.RawMessage(`{"principals":{}}`), PolicyVersion: 4}
+				if c.fresh {
+					ref.RotatedAt = time.Now().Unix()
+				}
+				if _, err := srv.switchTenantMEK(context.Background(), tenantID, srv.MEK, mek, ref); err != nil {
+					t.Fatal(err)
+				}
+				said := ""
+				if byOperator {
+					said = srv.renewByOperator(context.Background(), tenantKeyRenewItem{TenantID: tenantID, Grant: "g", LostEndpoints: c.lost}, "op", false).Error
+				} else {
+					req := &tenantKeyRequest{Grant: "g", LostEndpoints: c.lost}
+					req.Constellation.Endpoints, req.Constellation.Mrenclave, req.Constellation.Threshold = c.named, "00", 2
+					srv.maybeRotateTenantKey(context.Background(), tenantID, req)
+					said = srv.rotationFailures()[short(tenantID)].Error
+				}
+				if !strings.Contains(said, c.says) || (c.says == "") != (said == "") {
+					t.Errorf("it says %q, want %q", said, c.says)
+				}
+				raw, _ := srv.Store.TenantMekRef(context.Background(), tenantID)
+				got, err := vaultmek.ParseRef(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, handle := c.on, sweepNewHandle
+				if want == nil {
+					want, handle = four, sweepOldHandle
+				}
+				if got.Handle != handle || !reflect.DeepEqual(got.Endpoints, want) {
+					t.Errorf("the key is %s on %v, want %s on %v", got.Handle, got.Endpoints, handle, want)
+				}
+				stay, _ := vaultmek.Leaving(four, c.lost)
+				for _, b := range fake.bundles {
+					if b.CarryFrom == nil || b.CarryFrom.Handle != sweepOldHandle || !reflect.DeepEqual(b.CarryFrom.Endpoints, stay) {
+						t.Errorf("the policy is taken from %+v, want the key's own on %v", b.CarryFrom, stay)
+					}
+				}
+			})
+		}
+	}
+}

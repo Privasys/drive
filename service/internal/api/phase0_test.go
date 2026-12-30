@@ -245,6 +245,11 @@ type fakeMEKs struct {
 	groupErr error
 }
 
+// ReadStoredPolicy: a key and its renewal hold the same policy.
+func (f *fakeMEKs) ReadStoredPolicy(context.Context, vaultmek.Ref) (json.RawMessage, uint32, error) {
+	return json.RawMessage(`{"principals":{}}`), 1, nil
+}
+
 func (f *fakeMEKs) KnownGroup(context.Context, vaultmek.Ref) error { return f.groupErr }
 
 func (f *fakeMEKs) CheckVaults(ctx context.Context, ref vaultmek.Ref) (vaultmek.VaultCheck, error) {

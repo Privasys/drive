@@ -126,6 +126,9 @@ type Client struct {
 	shareReader func(ctx context.Context, ep string, ref Ref, attToken string) (*vsdk.Share, error)
 	// shareCreator replaces createShare in tests.
 	shareCreator func(ctx context.Context, b Bundle, handle, ep string, share *vsdk.Share, renewal *vsdk.Renewal) error
+	// policyReader replaces policyAt, and carrier carriedRenewal, in tests.
+	policyReader func(ctx context.Context, ep string, ref Ref, attToken string) (json.RawMessage, uint32, error)
+	carrier      func(ctx context.Context, src Ref, secret []byte) (vsdk.Renewal, error)
 
 	// fails paces retries of a failing key (by handle) and of a failing
 	// token refresh (key ""), see backoff.go; refreshMu lets one refresh
@@ -332,7 +335,11 @@ func (c *Client) renewalOf(ctx context.Context, b Bundle, secret []byte) (*vsdk.
 	if b.CarryFrom == nil {
 		return nil, nil
 	}
-	r, err := c.carriedRenewal(ctx, *b.CarryFrom, secret)
+	carried := c.carriedRenewal
+	if c.carrier != nil {
+		carried = c.carrier
+	}
+	r, err := carried(ctx, *b.CarryFrom, secret)
 	if err != nil {
 		return nil, err
 	}

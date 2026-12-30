@@ -1,15 +1,15 @@
 package api
 
-// Renewal of a tenant's key by the operator, for a person who does not sign
-// in. A vault key ends 90 days after it was made and nothing extends it, so
-// without this a person who stays away would lose their files.
+// Renewal of a tenant's key: by the person's own client, or by the operator
+// for one who stays away. A vault key ends 90 days after it was made and
+// nothing extends it, so without this they would lose their files.
 //
-// It is the renewal a sign-in makes: the same key at the next handle, so
-// nothing is re-wrapped and a copy the person exported still opens their
-// files. What differs is that the person is away, so nothing about who may
-// use the key may change: the new generation carries the current one's policy,
-// read from its vaults, stays on the vault group on record, and is used only
-// when every vault confirms it. The grant that the operator brings admits the creation and decides nothing.
+// It is the same key at the next handle, so nothing is re-wrapped and a copy
+// the person exported still opens their files. Nothing about who may use the
+// key changes: that takes the person's approval. The new generation carries
+// the current one's policy, read from its vaults, and is used only when every
+// vault confirms it. The grant admits the creation and decides nothing. The
+// operator's renewal also stays on the vault group on record.
 
 import (
 	"bytes"
@@ -48,14 +48,14 @@ const auditKeyRenewedByOperator = "key_renewed_by_operator"
 
 // renewTenantKey re-creates the tenant's key at its next generation and moves
 // the tenant onto it, when the key is older than dueAfter. byOperator says that
-// the person is away: only a key that is due, always with the policy it has,
-// and on the vault group on record, whatever group b names. It returns the
-// handles.
+// the person is away: only a key that is due, and on the vault group on
+// record, whatever group b names. lost are vaults the platform marks as gone
+// for good: they are left out, on both sides. It returns the handles.
 //
 // One at a time per tenant, and from the key now on record: another sign-in
 // may just have renewed it. Nobody waits for a renewal that is running (a
 // vault may be down).
-func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek.Bundle, byOperator bool, dueAfter time.Duration) (from, to string, err error) {
+func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek.Bundle, lost []string, byOperator bool, dueAfter time.Duration) (from, to string, err error) {
 	muAny, _ := s.rotateMu.LoadOrStore(tenantID, &sync.Mutex{})
 	mu := muAny.(*sync.Mutex)
 	if !mu.TryLock() {
@@ -73,10 +73,9 @@ func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek
 	if err != nil {
 		return "", "", err
 	}
-	if byOperator {
-		b = onItsGroup(ref, b.Grant, b.AttToken)
-	}
-	moved := ref.MrenclaveHex != b.MrenclaveHex || !sameEndpointSet(ref.Endpoints, b.Endpoints)
+	stay, gone := vaultmek.Leaving(ref.Endpoints, lost)
+	b.Endpoints, _ = vaultmek.Leaving(b.Endpoints, lost)
+	moved := !byOperator && (ref.MrenclaveHex != b.MrenclaveHex || !sameEndpointSet(stay, b.Endpoints))
 	due := olderThan(ref, dueAfter)
 	if !due && !moved {
 		if !byOperator {
@@ -85,13 +84,21 @@ func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek
 		return ref.Handle, "", errRenewalNotDue
 	}
 
-	newRef, err := s.newGeneration(ctx, tenantID, ref, b, byOperator)
+	src, _, err := vaultmek.WithoutLost(ref, gone)
+	if err != nil {
+		s.noteRotation(tenantID, err)
+		return ref.Handle, "", err
+	}
+	if byOperator {
+		b = onItsGroup(src, b.Grant, b.AttToken)
+	}
+	newRef, err := s.newGeneration(ctx, tenantID, ref, src, b)
 	var refused error
 	if moved && due && vaultmek.GroupRefused(err) {
 		// A key that is due does not wait for this to be settled: it is
 		// renewed where it is, and the operator's list says why.
 		refused = err
-		newRef, err = s.newGeneration(ctx, tenantID, ref, onItsGroup(ref, b.Grant, b.AttToken), byOperator)
+		newRef, err = s.newGeneration(ctx, tenantID, ref, src, onItsGroup(src, b.Grant, b.AttToken))
 		if err != nil {
 			err = fmt.Errorf("%w; and on its own group: %w", refused, err)
 		}
@@ -100,7 +107,7 @@ func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek
 		// If this fails the new generation is on the vaults and the old one
 		// stays on record and valid; the next renewal deals with it.
 		_, err = s.changeKeyRecord(ctx, tenantID, ref.Handle, func(r *vaultmek.Ref) error {
-			if byOperator && (r.PolicyVersion != ref.PolicyVersion || !bytes.Equal(r.Policy, ref.Policy)) {
+			if r.PolicyVersion != ref.PolicyVersion || !bytes.Equal(r.Policy, ref.Policy) {
 				return errors.New("the key's policy changed during the renewal")
 			}
 			*r = newRef
@@ -128,16 +135,14 @@ func onItsGroup(ref vaultmek.Ref, grant, attToken string) vaultmek.Bundle {
 }
 
 // newGeneration makes the next generation of ref and proves it: every vault
-// gives its share back and, for an operator, holds the policy of ref.
-func (s *Server) newGeneration(ctx context.Context, tenantID string, ref vaultmek.Ref, b vaultmek.Bundle, byOperator bool) (vaultmek.Ref, error) {
-	if byOperator {
-		// A sign-in has just opened the key; here nobody has. It is held
-		// first, tested on the tenant's content.
-		if _, err := s.loadTenantKey(ctx, tenantID, ref); err != nil {
-			return vaultmek.Ref{}, fmt.Errorf("load the current key: %w", err)
-		}
-		b.CarryFrom = &ref
+// gives its share back and holds the key's policy. src is ref on the vaults
+// that are still there.
+func (s *Server) newGeneration(ctx context.Context, tenantID string, ref, src vaultmek.Ref, b vaultmek.Bundle) (vaultmek.Ref, error) {
+	// Held first, tested on the tenant's content.
+	if _, err := s.loadTenantKey(ctx, tenantID, ref); err != nil {
+		return vaultmek.Ref{}, fmt.Errorf("load the current key: %w", err)
 	}
+	b.CarryFrom = &src
 	newRef, err := s.MEKs.Regenerate(ctx, ref, b)
 	if err != nil {
 		return vaultmek.Ref{}, err
@@ -145,10 +150,8 @@ func (s *Server) newGeneration(ctx context.Context, tenantID string, ref vaultme
 	if _, err := s.MEKs.ReadVault(ctx, newRef); err != nil {
 		return vaultmek.Ref{}, fmt.Errorf("read back the new generation: %w", err)
 	}
-	if byOperator {
-		if err := s.samePolicy(ctx, ref, newRef); err != nil {
-			return vaultmek.Ref{}, err
-		}
+	if err := s.samePolicy(ctx, src, newRef); err != nil {
+		return vaultmek.Ref{}, err
 	}
 	return newRef, nil
 }
@@ -175,11 +178,14 @@ func (s *Server) samePolicy(ctx context.Context, old, next vaultmek.Ref) error {
 }
 
 // tenantKeyRenewItem names a tenant and brings the grant for its new key, and
-// nothing else: Drive works out the handle, and the vaults are those on record.
+// at most which vaults are lost: Drive works out the handle, and the vaults are
+// those on record.
 type tenantKeyRenewItem struct {
 	TenantID         string `json:"tenant_id"`
 	Grant            string `json:"grant"`
 	AttestationToken string `json:"attestation_token"`
+	// LostEndpoints are vaults of the key that the platform marks as lost.
+	LostEndpoints []string `json:"lost_endpoints"`
 }
 
 type tenantKeyRenewResult struct {
@@ -211,7 +217,7 @@ func (s *Server) handleTenantKeysRenew(w http.ResponseWriter, r *http.Request, p
 	dec := json.NewDecoder(io.LimitReader(r.Body, 16<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		httpError(w, http.StatusBadRequest, fmt.Errorf("an item takes tenant_id, grant and attestation_token only: %w", err))
+		httpError(w, http.StatusBadRequest, fmt.Errorf("an item takes tenant_id, grant, attestation_token and lost_endpoints only: %w", err))
 		return
 	}
 	if len(req.Items) == 0 {
@@ -247,7 +253,7 @@ func (s *Server) renewByOperator(ctx context.Context, item tenantKeyRenewItem, a
 		dueAfter, why = renewBeforeUpdateAfter, renewedBeforeUpdate
 	}
 	from, to, err := s.renewTenantKey(ctx, item.TenantID,
-		vaultmek.Bundle{Grant: item.Grant, AttToken: item.AttestationToken}, true, dueAfter)
+		vaultmek.Bundle{Grant: item.Grant, AttToken: item.AttestationToken}, item.LostEndpoints, true, dueAfter)
 	out.From = from
 	switch {
 	case errors.Is(err, errRenewalNotDue):

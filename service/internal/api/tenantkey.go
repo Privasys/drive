@@ -198,20 +198,20 @@ func (s *Server) changeKeyRecord(ctx context.Context, tenantID, handle string, c
 }
 
 // maybeRotateTenantKey opportunistically regenerates a tenant's vault key
-// at rearm (same material, next handle generation, the request's fresh
-// grant) when the current generation has aged past mekRotateAfter — or
+// at rearm (same material and policy, next handle generation, admitted by the
+// request's fresh grant) when the current generation has aged past mekRotateAfter — or
 // when the bundle addresses a different constellation than the ref, so
 // the key rides off a retiring one before it strands. Best-effort: a
 // failure keeps the current ref and the login succeeds regardless; the
 // next login retries. A ref with RotatedAt zero (minted before rotation
 // existed, or a generation finished after an interrupted attempt) is due
-// immediately, which moves the tenant onto the active constellation and the
-// current 90-day policy at their next login.
+// immediately, which moves the tenant onto the active constellation at their
+// next login.
 func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID string, req *tenantKeyRequest) (bool, string) {
 	if req.Grant == "" || len(req.Constellation.Endpoints) == 0 {
 		return false, ""
 	}
-	from, to, err := s.renewTenantKey(ctx, tenantID, req.bundle(), false, mekRotateAfter)
+	from, to, err := s.renewTenantKey(ctx, tenantID, req.bundle(), req.LostEndpoints, false, mekRotateAfter)
 	if errors.Is(err, errRenewalNotDue) || errors.Is(err, errRenewalRunning) {
 		return false, ""
 	}
@@ -290,8 +290,8 @@ type tenantKeyRequest struct {
 	OwnerBinding string `json:"owner_binding,omitempty"`
 	// LostEndpoints names the key's members the platform marks as lost (its
 	// vault directory's lost_at), exactly as the key holds them. A measurement
-	// approval leaves them out, within vaultmek.WithoutLost's limits; the
-	// same list must come with the approval token.
+	// approval and a renewal leave them out, within vaultmek.WithoutLost's
+	// limits; the same list must come with the approval token.
 	LostEndpoints []string `json:"lost_endpoints,omitempty"`
 }
 
