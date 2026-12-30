@@ -1,5 +1,6 @@
 # Go
 service/drive
+service/*.exe
 service/dist/
 *.test
 *.out
