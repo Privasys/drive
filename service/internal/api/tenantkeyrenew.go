@@ -77,11 +77,25 @@ func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek
 		b = onItsGroup(ref, b.Grant, b.AttToken)
 	}
 	moved := ref.MrenclaveHex != b.MrenclaveHex || !sameEndpointSet(ref.Endpoints, b.Endpoints)
-	if !olderThan(ref, dueAfter) && !moved {
+	due := olderThan(ref, dueAfter)
+	if !due && !moved {
+		if !byOperator {
+			s.noteRotation(tenantID, nil)
+		}
 		return ref.Handle, "", errRenewalNotDue
 	}
 
 	newRef, err := s.newGeneration(ctx, tenantID, ref, b, byOperator)
+	var refused error
+	if moved && due && vaultmek.GroupRefused(err) {
+		// A key that is due does not wait for this to be settled: it is
+		// renewed where it is, and the operator's list says why.
+		refused = err
+		newRef, err = s.newGeneration(ctx, tenantID, ref, onItsGroup(ref, b.Grant, b.AttToken), byOperator)
+		if err != nil {
+			err = fmt.Errorf("%w; and on its own group: %w", refused, err)
+		}
+	}
 	if err == nil {
 		// If this fails the new generation is on the vaults and the old one
 		// stays on record and valid; the next renewal deals with it.
@@ -96,6 +110,10 @@ func (s *Server) renewTenantKey(ctx context.Context, tenantID string, b vaultmek
 	s.noteRotation(tenantID, err)
 	if err != nil {
 		return ref.Handle, "", err
+	}
+	if refused != nil {
+		log.Printf("tenantkey: %s renewed on its own group: %v", ref.Handle, refused)
+		s.noteRotation(tenantID, refused)
 	}
 	return ref.Handle, newRef.Handle, nil
 }

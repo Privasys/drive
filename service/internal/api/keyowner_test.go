@@ -37,7 +37,9 @@ func (f *plantedMEKs) plant(handle, ownerSub string) {
 
 func (f *plantedMEKs) Provision(ctx context.Context, b vaultmek.Bundle) (vaultmek.Ref, error) {
 	if _, ok := f.owner[b.Handle]; ok {
-		return vaultmek.Ref{}, errors.New("vaultmek: create share on v:1: key already exists")
+		// With the error comes where that key is, as from the client.
+		return vaultmek.Ref{Handle: b.Handle, Endpoints: b.Endpoints, MrenclaveHex: b.MrenclaveHex, Threshold: b.Threshold},
+			errors.New("vaultmek: create share on v:1: key already exists")
 	}
 	return f.perHandleMEKs.Provision(ctx, b)
 }

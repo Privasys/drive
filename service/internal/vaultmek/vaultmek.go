@@ -50,6 +50,12 @@ type Bundle struct {
 	// renewal with a carried policy. The grant then only admits the
 	// create. Needs vaults that take a carried policy (vault-v0.40.0+).
 	CarryFrom *Ref `json:"-"`
+	// Replaces is the key that a new one (Provision) takes the place of, or
+	// nil for a first key: its group must be of the same platform and need no
+	// fewer shares (groups.go).
+	Replaces *Ref `json:"-"`
+	// members are the vaults acceptGroup accepted: endpoint -> member id.
+	members map[string]string
 }
 
 // Ref is what the index persists per tenant (on the sealed volume):
@@ -109,6 +115,12 @@ type Client struct {
 
 	mu   sync.RWMutex
 	meks map[string][]byte // handle -> MEK, in-memory only
+
+	// audience names the platform Drive runs on (UsePlatform).
+	audience string
+	// Identify, when set, is asked who the vault at an endpoint is instead of
+	// the vault itself. Tests only.
+	Identify func(ctx context.Context, ep string) (vsdk.VaultIdentity, error)
 
 	// shareReader replaces readShare in tests.
 	shareReader func(ctx context.Context, ep string, ref Ref, attToken string) (*vsdk.Share, error)
@@ -255,34 +267,36 @@ func (c *Client) dialWith(ctx context.Context, endpoint, mrenclaveHex, attServer
 }
 
 // Provision generates a fresh 256-bit MEK, splits it k-of-n across the
-// constellation and creates each share under the grant. Every endpoint
-// must accept its share (a partial create is torn down best-effort so a
-// retry with a fresh grant starts clean). Returns the persistable Ref;
-// the MEK stays cached in memory.
+// constellation, which has to be one Drive accepts (groups.go), and creates
+// each share under the grant. Every endpoint must accept its share (a partial
+// create is torn down best-effort so a retry with a fresh grant starts
+// clean). Returns the persistable Ref; the MEK stays cached in memory. When
+// the shares could not be created the Ref comes with the error: it is where a
+// key that is already there is read, and has no date.
 func (c *Client) Provision(ctx context.Context, b Bundle) (Ref, error) {
 	if len(b.Endpoints) == 0 || b.Grant == "" || b.Handle == "" {
 		return Ref{}, fmt.Errorf("vaultmek: grant, handle and endpoints are required")
 	}
-	threshold := b.Threshold
-	if threshold <= 0 || threshold > len(b.Endpoints) {
-		threshold = (len(b.Endpoints) + 1) / 2
+	b, err := c.acceptGroup(ctx, b, b.Replaces)
+	if err != nil {
+		return Ref{}, fmt.Errorf("vaultmek: %w", err)
 	}
 	mek := make([]byte, 32)
 	if _, err := rand.Read(mek); err != nil {
 		return Ref{}, err
 	}
-	if err := c.createShares(ctx, b, b.Handle, mek, threshold); err != nil {
-		// Best-effort teardown of a partial create; the owner keeps
-		// DeleteKey, but the app TEE does not, so leftovers may need an
-		// owner-side delete. Report the underlying error regardless.
-		return Ref{}, err
-	}
 	ref := Ref{
 		Handle: b.Handle, Endpoints: b.Endpoints,
 		MrenclaveHex: b.MrenclaveHex, AttServer: b.AttServer,
-		AttToken: b.AttToken, Threshold: threshold, Audience: b.Audience, Issuer: b.Issuer,
-		RotatedAt: time.Now().Unix(),
+		AttToken: b.AttToken, Threshold: b.Threshold, Audience: b.Audience, Issuer: b.Issuer,
 	}
+	if err := c.createShares(ctx, b, b.Handle, mek); err != nil {
+		// Best-effort teardown of a partial create; the owner keeps
+		// DeleteKey, but the app TEE does not, so leftovers may need an
+		// owner-side delete. Report the underlying error regardless.
+		return ref, err
+	}
+	ref.RotatedAt = time.Now().Unix()
 	c.mu.Lock()
 	c.meks[b.Handle] = mek
 	c.mu.Unlock()
@@ -291,8 +305,8 @@ func (c *Client) Provision(ctx context.Context, b Bundle) (Ref, error) {
 
 // createShares Shamir-splits secret and creates one share per endpoint at
 // handle under the bundle's grant. Provision uses it, for fresh material.
-func (c *Client) createShares(ctx context.Context, b Bundle, handle string, secret []byte, threshold int) error {
-	shares, err := vsdk.ShamirSplit(secret, threshold, len(b.Endpoints))
+func (c *Client) createShares(ctx context.Context, b Bundle, handle string, secret []byte) error {
+	shares, err := vsdk.ShamirSplit(secret, b.Threshold, len(b.Endpoints))
 	if err != nil {
 		return fmt.Errorf("vaultmek: split: %w", err)
 	}
@@ -331,6 +345,13 @@ func (c *Client) createShare(ctx context.Context, b Bundle, handle, ep string, s
 		return fmt.Errorf("vaultmek: dial %s: %w", ep, err)
 	}
 	defer vc.Close()
+	id, err := vc.GetVaultIdentity(ctx)
+	if err != nil {
+		return fmt.Errorf("vaultmek: identity of %s: %w", ep, err)
+	}
+	if err := b.sameMember(ep, id); err != nil {
+		return fmt.Errorf("vaultmek: %w", err)
+	}
 	if renewal != nil {
 		_, err = vc.CreateKeyRenewal(ctx, handle, vsdk.ShareToBytes(share), b.Grant, *renewal)
 	} else {
@@ -368,18 +389,18 @@ func (c *Client) Regenerate(ctx context.Context, ref Ref, b Bundle) (Ref, error)
 	if len(b.Endpoints) == 0 || b.Grant == "" {
 		return Ref{}, fmt.Errorf("vaultmek: regenerate: grant and endpoints are required")
 	}
+	b, err := c.acceptGroup(ctx, b, &ref)
+	if err != nil {
+		return Ref{}, fmt.Errorf("vaultmek: regenerate: %w", err)
+	}
 	mek, err := c.Load(ctx, ref)
 	if err != nil {
 		return Ref{}, fmt.Errorf("vaultmek: regenerate: load current key: %w", err)
 	}
-	threshold := b.Threshold
-	if threshold <= 0 || threshold > len(b.Endpoints) {
-		threshold = (len(b.Endpoints) + 1) / 2
-	}
 	newRef := Ref{
 		Handle: ref.Handle, Endpoints: b.Endpoints,
 		MrenclaveHex: b.MrenclaveHex, AttServer: b.AttServer,
-		AttToken: b.AttToken, Threshold: threshold, Audience: b.Audience, Issuer: b.Issuer,
+		AttToken: b.AttToken, Threshold: b.Threshold, Audience: b.Audience, Issuer: b.Issuer,
 		RotatedAt: time.Now().Unix(),
 	}
 	// The next generation, or a later one when what an earlier attempt left

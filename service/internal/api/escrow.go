@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -23,7 +24,8 @@ var _ = context.Background
 //
 // fits says whether a key opens what it is loaded for (a stored wrap). With
 // nil the key is about to PROTECT something, so all its vaults have to agree
-// on it: a tenant key wrapped under a wrong MEK_org could not be recovered.
+// on it, and they have to be vaults Drive accepts: a tenant key wrapped under
+// a wrong MEK_org could not be recovered.
 func (s *Server) loadOrgMEK(ctx context.Context, fits func(orgMEK []byte) bool) ([]byte, error) {
 	cfg := s.CurrentConfig()
 	if cfg == nil || cfg.Mode != config.ModeEscrowed || cfg.OrgMEKRef == "" {
@@ -37,7 +39,14 @@ func (s *Server) loadOrgMEK(ctx context.Context, fits func(orgMEK []byte) bool) 
 		return nil, err
 	}
 	if fits == nil {
-		return s.MEKs.ReadVault(ctx, ref)
+		orgMEK, err := s.MEKs.ReadVault(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.MEKs.KnownGroup(ctx, ref); err != nil {
+			return nil, fmt.Errorf("the organisation key: %w", err)
+		}
+		return orgMEK, nil
 	}
 	return s.MEKs.LoadFitting(ctx, ref, fits)
 }

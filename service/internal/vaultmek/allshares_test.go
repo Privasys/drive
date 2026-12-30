@@ -19,7 +19,7 @@ type vaultSet struct {
 }
 
 func (v *vaultSet) client(handle string, mek []byte) *Client {
-	c := &Client{meks: map[string][]byte{handle: mek}}
+	c := &Client{meks: map[string][]byte{handle: mek}, Identify: fourMembers}
 	c.shareReader = func(_ context.Context, ep string, _ Ref, _ string) (*vsdk.Share, error) {
 		if v.down[ep] {
 			return nil, errors.New("connection refused")
@@ -51,7 +51,7 @@ const oldHandle, nextHandle = "apps.privasys.org/a/data/b/mek/v1", "apps.privasy
 // shares of the same key.
 func TestRegenerateFinishesAnInterruptedCreation(t *testing.T) {
 	mek := bytes.Repeat([]byte{7}, 32)
-	b := Bundle{Grant: "g", Endpoints: fourEndpoints, Threshold: 2}
+	b := Bundle{Grant: "g", MrenclaveHex: knownBuild, Endpoints: fourEndpoints, Threshold: 2}
 	for i, dead := range fourEndpoints {
 		v := &vaultSet{shares: map[string]*vsdk.Share{}, down: map[string]bool{dead: true}}
 		c := v.client(oldHandle, mek)
@@ -98,7 +98,7 @@ func TestAFinishedGenerationIsRenewedOnceMore(t *testing.T) {
 	mek := bytes.Repeat([]byte{7}, 32)
 	_, own := splitKey(t, 7)
 	// The vaults in another order than the earlier attempt had them.
-	b := Bundle{Grant: "g", Endpoints: []string{"v3", "v0", "v1", "v2"}, Threshold: 2}
+	b := Bundle{Grant: "g", MrenclaveHex: knownBuild, Endpoints: []string{"v3", "v0", "v1", "v2"}, Threshold: 2}
 	for name, shares := range map[string]map[string]*vsdk.Share{
 		"in part": {"v0": own[0], "v1": own[1]},
 		"whole":   {"v0": own[0], "v1": own[1], "v2": own[2], "v3": own[3]},
@@ -150,7 +150,7 @@ type genSet struct {
 }
 
 func (g *genSet) client(mek []byte) *Client {
-	c := &Client{meks: map[string][]byte{oldHandle: mek}}
+	c := &Client{meks: map[string][]byte{oldHandle: mek}, Identify: fourMembers}
 	c.shareReader = func(_ context.Context, ep string, ref Ref, _ string) (*vsdk.Share, error) {
 		at := ref.Handle + " " + ep
 		if err := g.says[at]; err != nil {
@@ -178,7 +178,7 @@ func TestRegeneratePassesOverABlockedGeneration(t *testing.T) {
 	mek := bytes.Repeat([]byte{7}, 32)
 	_, other := splitKey(t, 9)
 	_, own := splitKey(t, 7)
-	b := Bundle{Grant: "g", Endpoints: fourEndpoints, Threshold: 2}
+	b := Bundle{Grant: "g", MrenclaveHex: knownBuild, Endpoints: fourEndpoints, Threshold: 2}
 	const base = "apps.privasys.org/a/data/b/mek/v"
 	said := func(m string) error { return &vsdk.ErrVaultError{Message: m} }
 	for name, c := range map[string]struct {
@@ -338,7 +338,7 @@ func TestACarriedPolicyPassesOverSharesMadeEarlier(t *testing.T) {
 	const next = "apps.privasys.org/a/data/b/mek/v2"
 	g := &genSet{shares: map[string]*vsdk.Share{next + " v0": own[0]}, says: map[string]error{}}
 	old := Ref{Handle: oldHandle, Endpoints: fourEndpoints, Threshold: 2}
-	b := Bundle{Grant: "g", Endpoints: fourEndpoints, Threshold: 2, CarryFrom: &old}
+	b := Bundle{Grant: "g", MrenclaveHex: knownBuild, Endpoints: fourEndpoints, Threshold: 2, CarryFrom: &old}
 	c := g.client(mek)
 	ref := Ref{Handle: next, Endpoints: fourEndpoints, Threshold: 2}
 	if _, err := c.finishShares(context.Background(), b, ref, mek); !errors.Is(err, errGenerationBlocked) || len(g.shares) != 1 {

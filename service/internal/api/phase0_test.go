@@ -240,7 +240,12 @@ type fakeMEKs struct {
 	// vaultErr fails only reads from the vaults: Load still answers from
 	// memory.
 	vaultErr error
+
+	// groupErr is KnownGroup's answer.
+	groupErr error
 }
+
+func (f *fakeMEKs) KnownGroup(context.Context, vaultmek.Ref) error { return f.groupErr }
 
 func (f *fakeMEKs) CheckVaults(ctx context.Context, ref vaultmek.Ref) (vaultmek.VaultCheck, error) {
 	_, err := f.ReadVault(ctx, ref)

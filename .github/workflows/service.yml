@@ -56,6 +56,10 @@ jobs:
           git -C ../../platform/ra-tls-clients checkout "$RA_TLS_CLIENTS_REF"
           git clone https://github.com/Privasys/enclave-vaults-client ../../platform/enclave-vaults-client
           git -C ../../platform/enclave-vaults-client checkout "$ENCLAVE_VAULTS_CLIENT_REF"
+      - name: The vault builds Drive trusts are published ones
+        run: bash scripts/check-vault-builds.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: go mod download
       # Stock Go: the ratls-tagged code is stubbed; the production image
       # builds with the forked toolchain in Docker. The store tests run

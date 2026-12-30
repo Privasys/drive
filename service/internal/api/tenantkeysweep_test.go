@@ -55,6 +55,8 @@ func (f *perHandleMEKs) ReadVault(ctx context.Context, ref vaultmek.Ref) ([]byte
 	return f.Load(ctx, ref)
 }
 
+func (f *perHandleMEKs) KnownGroup(context.Context, vaultmek.Ref) error { return nil }
+
 func newPerHandleMEKs() *perHandleMEKs {
 	return &perHandleMEKs{keys: map[string][]byte{}}
 }

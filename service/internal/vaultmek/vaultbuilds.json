@@ -1,0 +1,22 @@
+{
+    "platforms": [
+        {
+            "name": "production",
+            "issuer": "https://privasys.id",
+            "audience": "privasys-platform",
+            "asset": "mrenclave.txt",
+            "builds": [
+                { "release": "vault-v0.67.0", "mrenclave": "1c949cf0733cb694a2523c55d681ea0938be35614e057382c1b2900a5a4d42db" }
+            ]
+        },
+        {
+            "name": "test",
+            "issuer": "https://privasys.id",
+            "audience": "privasys-platform-test",
+            "asset": "mrenclave.dev.txt",
+            "builds": [
+                { "release": "vault-v0.67.0", "mrenclave": "66c29e6597e6be2b9a1c5cad74c777e9d65fd150bd39a6d25584815f3157b696" }
+            ]
+        }
+    ]
+}

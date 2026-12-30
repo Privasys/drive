@@ -281,6 +281,7 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 		return out
 	}
 	bundle := vaultmek.Bundle{
+		Replaces:     &oldRef,
 		Grant:        item.Grant,
 		Handle:       wantHandle,
 		Endpoints:    item.Constellation.Endpoints,
@@ -304,14 +305,9 @@ func (s *Server) resweepOneTenant(r *http.Request, item tenantKeyResweepItem, dr
 	// it back, so a retry converges instead of failing forever.
 	newRef, err := s.MEKs.Provision(ctx, bundle)
 	if err != nil {
-		if !strings.Contains(strings.ToLower(err.Error()), "exist") {
+		if !keyAlreadyThere(err) {
 			out.Error = "provision new MEK: " + err.Error()
 			return out
-		}
-		newRef = vaultmek.Ref{
-			Handle: bundle.Handle, Endpoints: bundle.Endpoints,
-			MrenclaveHex: bundle.MrenclaveHex, AttServer: bundle.AttServer,
-			AttToken: bundle.AttToken, Threshold: bundle.Threshold, Audience: bundle.Audience, Issuer: bundle.Issuer,
 		}
 		// Taken only when the vaults name the tenant's own person as its
 		// owner: the tenant's sole owner, whose name its key is under.

@@ -179,6 +179,7 @@ func serve(args []string) error {
 	var meks *vaultmek.Client
 	if pf.OnPlatform() && pf.ContainerToken != "" {
 		meks = vaultmek.New(pf.ManagerURL+"/api/v1/vault-identity", pf.ContainerToken)
+		meks.UsePlatform(platformAudience())
 	}
 
 	srv := &api.Server{
@@ -364,15 +365,19 @@ func defaultAudience(appID string) string {
 	if v := strings.TrimSpace(os.Getenv("OIDC_AUDIENCE")); v != "" {
 		return v
 	}
-	platformAud := "privasys-platform"
-	if v := strings.TrimSpace(os.Getenv("PRIVASYS_AUDIENCE")); v == "privasys-platform-test" {
-		platformAud = v
-	}
-	auds := []string{platformAud}
+	auds := []string{platformAudience()}
 	if id := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(appID)), "-", ""); id != "" {
 		auds = append(auds, "app:"+id)
 	}
 	return strings.Join(auds, ",")
+}
+
+// platformAudience is this environment's platform audience.
+func platformAudience() string {
+	if v := strings.TrimSpace(os.Getenv("PRIVASYS_AUDIENCE")); v == "privasys-platform-test" {
+		return v
+	}
+	return "privasys-platform"
 }
 
 // holdsData reports whether a Drive already ran on this state: it was

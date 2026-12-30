@@ -32,6 +32,10 @@ type MEKProvider interface {
 	// CheckVaults asks every vault of the key for its share, for the
 	// operator's check.
 	CheckVaults(ctx context.Context, ref vaultmek.Ref) (vaultmek.VaultCheck, error)
+	// KnownGroup refuses a key whose vault group is not one Drive makes keys
+	// on, before that key protects another. Provision and Regenerate check
+	// the group themselves.
+	KnownGroup(ctx context.Context, ref vaultmek.Ref) error
 	Unwrap(ctx context.Context, ref vaultmek.Ref, ciphertext, iv []byte) ([]byte, error)
 	// Regenerate re-creates the tenant's key (same material) at the next
 	// handle generation under a fresh grant — the renewal for the vault's
@@ -217,6 +221,13 @@ func (s *Server) maybeRotateTenantKey(ctx context.Context, tenantID string, req 
 	}
 	log.Printf("tenantkey: rotated %s -> %s", from, to)
 	return true, to
+}
+
+// keyAlreadyThere reports whether a key was not made because its handle is
+// taken, on a group that was accepted: the Ref that Provision returned with it
+// is that key's.
+func keyAlreadyThere(err error) bool {
+	return !vaultmek.GroupRefused(err) && strings.Contains(strings.ToLower(err.Error()), "exist")
 }
 
 // bundle is where and under which grant the request has a key made.
@@ -494,14 +505,9 @@ func (s *Server) handleTenantKey(w http.ResponseWriter, r *http.Request, p *Prin
 		// A crash after share creation but before the index commit
 		// leaves the key on the vaults with no local ref; recover it by
 		// reading the shares back instead of failing forever.
-		if !strings.Contains(strings.ToLower(err.Error()), "exist") {
+		if !keyAlreadyThere(err) {
 			httpError(w, http.StatusBadGateway, err)
 			return
-		}
-		ref = vaultmek.Ref{
-			Handle: bundle.Handle, Endpoints: bundle.Endpoints,
-			MrenclaveHex: bundle.MrenclaveHex, AttServer: bundle.AttServer,
-			AttToken: bundle.AttToken, Threshold: bundle.Threshold, Audience: bundle.Audience, Issuer: bundle.Issuer,
 		}
 		if oerr := s.existingKeyIsOwn(r.Context(), ref, account); oerr != nil {
 			log.Printf("tenantkey: the key already at %s was not taken: %v", ref.Handle, oerr)
@@ -585,6 +591,11 @@ func (s *Server) handleTenantKeyRevault(w http.ResponseWriter, r *http.Request, 
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
+	old, err := vaultmek.ParseRef(existing)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, fmt.Errorf("read the tenant's key record: %w", err))
+		return
+	}
 	recovered, err := base64.StdEncoding.DecodeString(req.RecoveredMekB64)
 	if err != nil || len(recovered) != 32 {
 		httpError(w, http.StatusBadRequest, errors.New("recovered_mek_b64 must be 32 bytes of base64"))
@@ -606,6 +617,7 @@ func (s *Server) handleTenantKeyRevault(w http.ResponseWriter, r *http.Request, 
 	}
 
 	bundle := vaultmek.Bundle{
+		Replaces:     &old,
 		Grant:        req.Grant,
 		Handle:       req.Handle,
 		Endpoints:    req.Constellation.Endpoints,
@@ -618,14 +630,9 @@ func (s *Server) handleTenantKeyRevault(w http.ResponseWriter, r *http.Request, 
 	}
 	ref, err := s.MEKs.Provision(r.Context(), bundle)
 	if err != nil {
-		if !strings.Contains(strings.ToLower(err.Error()), "exist") {
+		if !keyAlreadyThere(err) {
 			httpError(w, http.StatusBadGateway, err)
 			return
-		}
-		ref = vaultmek.Ref{
-			Handle: bundle.Handle, Endpoints: bundle.Endpoints,
-			MrenclaveHex: bundle.MrenclaveHex, AttServer: bundle.AttServer,
-			AttToken: bundle.AttToken, Threshold: bundle.Threshold, Audience: bundle.Audience, Issuer: bundle.Issuer,
 		}
 		if oerr := s.existingKeyIsOwn(r.Context(), ref, account); oerr != nil {
 			log.Printf("tenantkey: the key already at %s was not taken: %v", ref.Handle, oerr)
@@ -690,6 +697,7 @@ func (s *Server) freshStartEmptyTenant(ctx context.Context, tenantID, existingRe
 		return vaultmek.Ref{}, false
 	}
 	ref, err := s.MEKs.Provision(ctx, vaultmek.Bundle{
+		Replaces:     &old,
 		Grant:        req.Grant,
 		Handle:       handle,
 		Endpoints:    req.Constellation.Endpoints,
