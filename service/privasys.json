@@ -1226,7 +1226,7 @@
             "name": "tenant_key_records",
             "title": "Tenant key policy records",
             "endpoint": "/v1/admin/tenant-keys/records",
-            "description": "Whether every tenant key's policy is on record, and how many keys take bound (binding 2) approvals; POST records what it can first. The check before a runtime roll of a host serving Drive. Instance operator (app owner/admin) only.",
+            "description": "Whether every tenant key's policy is on record, how many keys take bound (binding 2) approvals, and which keys are due for renewal with the days they have left; POST records what it can first. The check before a runtime roll of a host serving Drive. Instance operator (app owner/admin) only.",
             "x-privasys": { "auth": "owner" },
             "inputSchema": { "type": "object", "properties": {} }
         },

@@ -62,6 +62,26 @@ func (s *Server) rotationFailures() map[string]rotationFailure {
 	return out
 }
 
+// dueKey is a key that is due for renewal, with the days it has left.
+type dueKey struct {
+	Tenant string `json:"tenant"`
+	Handle string `json:"handle"`
+	// DaysLeft is at most this many; null when the key's age is not known.
+	DaysLeft *int `json:"days_left"`
+}
+
+// mekLifetime is the longest a vault keeps a key.
+const mekLifetime = 90 * 24 * time.Hour
+
+func dueKeyOf(tenantID string, ref vaultmek.Ref) dueKey {
+	k := dueKey{Tenant: short(tenantID), Handle: ref.Handle}
+	if ref.RotatedAt != 0 {
+		left := int(time.Until(time.Unix(ref.RotatedAt, 0).Add(mekLifetime)).Hours() / 24)
+		k.DaysLeft = &left
+	}
+	return k
+}
+
 // rotationDue reports whether a key generation is old enough to be renewed.
 func rotationDue(ref vaultmek.Ref) bool {
 	return ref.RotatedAt == 0 || time.Since(time.Unix(ref.RotatedAt, 0)) > mekRotateAfter

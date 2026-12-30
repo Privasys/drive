@@ -122,11 +122,12 @@ func (s *Server) handleTenantKeyRecords(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	missing := []string{}
-	recorded, v2, v1, due := 0, 0, 0, 0
+	recorded, v2, v1 := 0, 0, 0
+	due := []dueKey{}
 	for _, h := range holders {
 		ref, perr := vaultmek.ParseRef(h.MekRef)
 		if perr == nil && rotationDue(ref) {
-			due++
+			due = append(due, dueKeyOf(h.TenantID, ref))
 		}
 		if perr == nil && len(ref.Policy) > 0 {
 			recorded++
@@ -152,6 +153,6 @@ func (s *Server) handleTenantKeyRecords(w http.ResponseWriter, r *http.Request, 
 		// and only a rotation renews it: keys past the 30 days at which their
 		// owner's next sign-in should have done so, and the rotations that
 		// failed since this Drive started.
-		"rotation_due": due, "rotation_failures": s.rotationFailures(),
+		"rotation_due": len(due), "due_keys": due, "rotation_failures": s.rotationFailures(),
 	})
 }

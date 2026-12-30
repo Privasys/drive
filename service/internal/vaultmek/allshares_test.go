@@ -142,26 +142,100 @@ func TestOnlyTheVaultsNotFoundCountsAsMissing(t *testing.T) {
 	}
 }
 
-// What is at the next handle but is not the tenant's key is never taken.
-func TestRegenerateRefusesSharesOfAnotherKey(t *testing.T) {
+// genSet is four vaults that keep every generation apart, and may answer with
+// an error of their own at a handle.
+type genSet struct {
+	shares map[string]*vsdk.Share // "handle endpoint" -> share
+	says   map[string]error       // "handle endpoint" -> answer
+}
+
+func (g *genSet) client(mek []byte) *Client {
+	c := &Client{meks: map[string][]byte{oldHandle: mek}}
+	c.shareReader = func(_ context.Context, ep string, ref Ref, _ string) (*vsdk.Share, error) {
+		at := ref.Handle + " " + ep
+		if err := g.says[at]; err != nil {
+			return nil, err
+		}
+		if sh := g.shares[at]; sh != nil {
+			return sh, nil
+		}
+		return nil, &vsdk.ErrVaultError{Message: vaultKeyNotFound}
+	}
+	c.shareCreator = func(_ context.Context, _ Bundle, handle, ep string, sh *vsdk.Share, _ *vsdk.Renewal) error {
+		at := handle + " " + ep
+		if g.shares[at] != nil || g.says[at] != nil {
+			return errors.New("handle already exists")
+		}
+		g.shares[at] = sh
+		return nil
+	}
+	return c
+}
+
+// A generation whose shares do not fit the key is passed over, untouched: the renewal
+// goes to the one after it, dated as new.
+func TestRegeneratePassesOverABlockedGeneration(t *testing.T) {
 	mek := bytes.Repeat([]byte{7}, 32)
 	_, other := splitKey(t, 9)
 	_, own := splitKey(t, 7)
-	for name, shares := range map[string]map[string]*vsdk.Share{
-		"all another key":  {"v0": other[0], "v1": other[1], "v2": other[2], "v3": other[3]},
-		"half another key": {"v0": other[0], "v1": other[1]},
-		"one wrong":        {"v0": own[0], "v1": own[1], "v2": own[2], "v3": other[3]},
-		"one twice":        {"v0": own[0], "v1": own[0]},
+	b := Bundle{Grant: "g", Endpoints: fourEndpoints, Threshold: 2}
+	const base = "apps.privasys.org/a/data/b/mek/v"
+	said := func(m string) error { return &vsdk.ErrVaultError{Message: m} }
+	for name, c := range map[string]struct {
+		shares []*vsdk.Share // at v2
+		says   error         // v1's answer at v2
+		want   string        // "" when it has to stop
+	}{
+		"all another key":      {shares: other, want: base + "3"},
+		"half another key":     {shares: other[:2], want: base + "3"},
+		"one wrong":            {shares: []*vsdk.Share{own[0], own[1], own[2], other[3]}, want: base + "3"},
+		"one twice":            {shares: []*vsdk.Share{own[0], own[0]}, want: base + "3"},
+		"deleted":              {says: said("key deleted at 1 (DeleteKey)")},
+		"expired":              {says: said("key has expired")},
+		"closed to this build": {says: said("caller is not in policy.principals (x)")},
+		"a vault is down":      {says: errors.New("connection refused")},
+		"wrong, and one down":  {shares: []*vsdk.Share{other[0], nil, other[2], other[3]}, says: errors.New("connection refused")},
+		"another answer":       {says: said("kv store not initialised")},
 	} {
-		v := &vaultSet{shares: shares}
-		before := len(shares)
-		c := v.client(oldHandle, mek)
-		if _, err := c.Regenerate(context.Background(), Ref{Handle: oldHandle}, Bundle{Grant: "g", Endpoints: fourEndpoints, Threshold: 2}); err == nil {
-			t.Errorf("%s: taken", name)
+		g := &genSet{shares: map[string]*vsdk.Share{}, says: map[string]error{}}
+		for i, sh := range c.shares {
+			if sh != nil {
+				g.shares[fmt.Sprintf("%s2 v%d", base, i)] = sh
+			}
 		}
-		if _, held := c.meks[nextHandle]; held || len(v.shares) != before {
-			t.Errorf("%s: something was kept or written", name)
+		if c.says != nil {
+			g.says[base+"2 v1"] = c.says
 		}
+		before := len(g.shares)
+		cl := g.client(mek)
+		ref, err := cl.Regenerate(context.Background(), Ref{Handle: oldHandle}, b)
+		if c.want == "" {
+			if err == nil || len(g.shares) != before {
+				t.Errorf("%s: %s, %v, %d shares written; want a stop", name, ref.Handle, err, len(g.shares)-before)
+			}
+			continue
+		}
+		if err != nil || ref.Handle != c.want || ref.RotatedAt == 0 || len(g.shares) != before+4 {
+			t.Errorf("%s: %s, RotatedAt %d, %d shares written, %v", name, ref.Handle, ref.RotatedAt, len(g.shares)-before, err)
+			continue
+		}
+		if got, err := cl.ReadVault(context.Background(), ref); err != nil || !bytes.Equal(got, mek) {
+			t.Errorf("%s: read back: %v", name, err)
+		}
+		if _, held := cl.meks[base+"2"]; held {
+			t.Errorf("%s: the blocked generation is held", name)
+		}
+	}
+
+	// It does not go on for ever.
+	g := &genSet{shares: map[string]*vsdk.Share{}, says: map[string]error{}}
+	for v := 2; v <= maxBlockedGenerations+2; v++ {
+		g.shares[fmt.Sprintf("%s%d v0", base, v)] = other[0]
+		g.shares[fmt.Sprintf("%s%d v1", base, v)] = other[1]
+	}
+	before := len(g.shares)
+	if _, err := g.client(mek).Regenerate(context.Background(), Ref{Handle: oldHandle}, b); err == nil || len(g.shares) != before {
+		t.Errorf("all blocked: %v, %d shares written", err, len(g.shares)-before)
 	}
 }
 

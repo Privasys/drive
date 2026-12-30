@@ -112,6 +112,14 @@ func keyNotFound(err error) bool {
 	return errors.As(err, &ve) && strings.TrimSpace(ve.Message) == vaultKeyNotFound
 }
 
+// errGenerationBlocked marks a generation no renewal can use: shares were read
+// there that do not fit the key. A vault's error, or its silence, is never
+// taken for that.
+var errGenerationBlocked = errors.New("this generation cannot be used")
+
+// maxBlockedGenerations is how many such generations one renewal passes over.
+const maxBlockedGenerations = 3
+
 // finishShares puts a share of mek on every vault of ref that holds none, and
 // returns how many already held one. An earlier attempt may have reached some
 // of the vaults only (one was down, or Drive stopped): mek is known, so the
@@ -135,6 +143,7 @@ func (c *Client) finishShares(ctx context.Context, b Bundle, ref Ref, mek []byte
 		case keyNotFound(a.err):
 			missing = append(missing, a.ep)
 		default:
+			// A vault that gives no answer decides nothing.
 			return 0, fmt.Errorf("vaultmek: %s: %s: %w", ref.Handle, a.ep, a.err)
 		}
 	}
@@ -172,7 +181,7 @@ func completeShares(mek []byte, have []*vsdk.Share, needed, total int) ([]*vsdk.
 	}
 	for i, s := range have {
 		if s == nil || s.X == 0 || int(s.X) > total || len(s.Data) != len(mek) || hasNumber(have[:i], s.X) {
-			return nil, errors.New("a share already there cannot be used")
+			return nil, fmt.Errorf("%w: a share already there is not one of this set", errGenerationBlocked)
 		}
 	}
 	// The key is the polynomial's value at 0, so it counts as one point.
@@ -188,7 +197,7 @@ func completeShares(mek []byte, have []*vsdk.Share, needed, total int) ([]*vsdk.
 			return nil, err
 		}
 		if subtle.ConstantTimeCompare(at, s.Data) != 1 {
-			return nil, errors.New("the shares already there are not of the key in use")
+			return nil, fmt.Errorf("%w: the shares already there are not of the key in use", errGenerationBlocked)
 		}
 	}
 	for x := 1; x <= total; x++ {

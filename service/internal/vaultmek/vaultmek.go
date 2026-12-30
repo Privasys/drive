@@ -13,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -371,23 +372,32 @@ func (c *Client) Regenerate(ctx context.Context, ref Ref, b Bundle) (Ref, error)
 	if err != nil {
 		return Ref{}, fmt.Errorf("vaultmek: regenerate: load current key: %w", err)
 	}
-	newHandle, err := NextGeneration(ref.Handle)
-	if err != nil {
-		return Ref{}, err
-	}
 	threshold := b.Threshold
 	if threshold <= 0 || threshold > len(b.Endpoints) {
 		threshold = (len(b.Endpoints) + 1) / 2
 	}
 	newRef := Ref{
-		Handle: newHandle, Endpoints: b.Endpoints,
+		Handle: ref.Handle, Endpoints: b.Endpoints,
 		MrenclaveHex: b.MrenclaveHex, AttServer: b.AttServer,
 		AttToken: b.AttToken, Threshold: threshold, Audience: b.Audience, Issuer: b.Issuer,
 		RotatedAt: time.Now().Unix(),
 	}
-	found, err := c.finishShares(ctx, b, newRef, mek)
-	if err != nil {
-		return Ref{}, err
+	// The next generation, or a later one when what an earlier attempt left
+	// there does not fit the key: it would block every renewal until it expires.
+	// Bounded, so that sign-ins which keep failing after the write do not
+	// fill the vaults with generations.
+	var found int
+	for tries := 0; ; tries++ {
+		if newRef.Handle, err = NextGeneration(newRef.Handle); err != nil {
+			return Ref{}, err
+		}
+		if found, err = c.finishShares(ctx, b, newRef, mek); err == nil {
+			break
+		}
+		if !errors.Is(err, errGenerationBlocked) || tries == maxBlockedGenerations {
+			return Ref{}, err
+		}
+		log.Printf("vaultmek: passing over a generation: %v", err)
 	}
 	if found > 0 {
 		// An earlier attempt made some or all of this generation. Its shares
@@ -397,7 +407,7 @@ func (c *Client) Regenerate(ctx context.Context, ref Ref, b Bundle) (Ref, error)
 		newRef.RotatedAt = 0
 	}
 	c.mu.Lock()
-	c.meks[newHandle] = mek
+	c.meks[newRef.Handle] = mek
 	c.mu.Unlock()
 	return c.withPolicy(ctx, newRef), nil
 }

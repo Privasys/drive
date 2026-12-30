@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Privasys/drive/service/internal/vaultmek"
 )
@@ -73,6 +74,31 @@ func TestEagerPolicyRecord(t *testing.T) {
 	_ = json.Unmarshal([]byte(doOperatorGet(t, ts, "/v1/admin/tenant-keys/records")), &state)
 	if !state.AllRecorded || state.Recorded != 1 || state.V1 != 1 || state.V2 != 0 {
 		t.Fatalf("after: %+v", state)
+	}
+
+	// A key that is due is named, with the days it has left.
+	due := func(rotated int64) dueKey {
+		t.Helper()
+		if _, err := srv.changeKeyRecord(context.Background(), tenantID, "", func(r *vaultmek.Ref) { r.RotatedAt = rotated }); err != nil {
+			t.Fatal(err)
+		}
+		var st struct {
+			Due []dueKey `json:"due_keys"`
+		}
+		_ = json.Unmarshal([]byte(doOperatorGet(t, ts, "/v1/admin/tenant-keys/records")), &st)
+		if len(st.Due) == 0 {
+			return dueKey{}
+		}
+		return st.Due[0]
+	}
+	if k := due(time.Now().Add(-80*24*time.Hour - time.Hour).Unix()); k.Handle != got.Handle || k.DaysLeft == nil || *k.DaysLeft != 9 {
+		t.Fatalf("80 days old: %+v", k)
+	}
+	if k := due(0); k.Handle != got.Handle || k.DaysLeft != nil {
+		t.Fatalf("age not known: %+v", k)
+	}
+	if k := due(time.Now().Unix()); k.Handle != "" {
+		t.Fatalf("a new key is listed: %+v", k)
 	}
 
 	// Already present: not read again.
