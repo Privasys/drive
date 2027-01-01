@@ -21,7 +21,7 @@ export function TrustFooter({
     /** Open the full-pane Security view (the whole pill is the trigger). */
     onOpenSecurity?: () => void;
 }) {
-    const { status, reason } = useEnclaveAttestation();
+    const { badge } = useEnclaveAttestation();
 
     // Backend build id, read once from /status over the sealed session.
     const [backend, setBackend] = useState<string | null>(null);
@@ -53,7 +53,7 @@ export function TrustFooter({
                 className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-md px-2 py-1 text-left transition-colors hover:bg-[var(--drv-surface-2)]"
             >
                 <span style={{ color: 'var(--drv-text-secondary)' }}>Secure enclave</span>
-                <AttestationStatusBadge status={status} reason={reason} className="shrink-0" />
+                <AttestationStatusBadge {...badge} className="shrink-0" />
                 <ChevronRight />
             </button>
             <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 px-0.5">

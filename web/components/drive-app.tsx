@@ -318,15 +318,15 @@ export function DriveApp() {
 // The result of the page's live check of the enclave, in the header. Opens the
 // full report.
 function HeaderBadge({ onOpen }: { onOpen: () => void }) {
-    const { status, reason } = useEnclaveAttestation();
+    const { badge } = useEnclaveAttestation();
     return (
         <button
             type="button"
             onClick={onOpen}
             title="Open the enclave attestation report"
-            className="hidden items-center rounded-full transition-opacity hover:opacity-80 sm:flex"
+            className="hidden items-center gap-1.5 rounded-full transition-opacity hover:opacity-80 sm:flex"
         >
-            <AttestationStatusBadge status={status} reason={reason} verifiedLabel="Enclave verified" />
+            <AttestationStatusBadge {...badge} verifiedLabel="Enclave verified" />
         </button>
     );
 }

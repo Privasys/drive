@@ -9,8 +9,9 @@ export default defineConfig({
         globals: true,
         environment: 'node',
         include: ['lib/**/*.spec.ts'],
-        // The auth SDK ships extensionless ESM imports, which Node refuses;
-        // let Vite resolve it like the Next build does.
-        server: { deps: { inline: ['@privasys/auth'] } }
+        // The auth SDK ships extensionless ESM imports and the attestation view
+        // TypeScript source, which Node refuses; let Vite resolve them like the
+        // Next build does.
+        server: { deps: { inline: ['@privasys/auth', '@privasys/attestation-view'] } }
     }
 });

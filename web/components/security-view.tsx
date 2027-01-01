@@ -3,7 +3,7 @@
 import { AttestationResultView } from '@privasys/attestation-view';
 import type { AppChannel } from '@privasys/auth';
 import { KeyRenewalList } from './key-renewals';
-import { useEnclaveAttestation, VERIFY_QUOTE_URL } from '~/lib/enclave-attestation';
+import { EXPECTED_APP, ON_TEST_PLATFORM, useEnclaveAttestation, VERIFY_QUOTE_URL } from '~/lib/enclave-attestation';
 
 // Full-pane Security view for the Drive enclave, reached from the header badge
 // and the sidebar trust footer. Renders the full report (quote, certificate,
@@ -20,7 +20,7 @@ export function SecurityView({
     tenantID: string;
     onBack?: () => void;
 }) {
-    const { configured, state, busy, refresh, regenerateChallenge } = useEnclaveAttestation();
+    const { configured, state, refresh, regenerateChallenge } = useEnclaveAttestation();
 
     return (
         <div className="flex flex-1 flex-col overflow-y-auto">
@@ -87,27 +87,21 @@ export function SecurityView({
                         Verifying the enclave…
                     </div>
                 ) : (
-                    <>
-                        {state.error && (
-                            <div
-                                role="alert"
-                                className="mb-6 rounded-xl border border-red-200/50 bg-red-50/40 p-5 text-sm text-red-700 dark:border-red-500/20 dark:bg-red-900/10 dark:text-red-300"
-                            >
-                                The last check failed: {state.error}. The report below is from an earlier one.
-                            </div>
-                        )}
-                        <AttestationResultView
-                            result={state.result}
-                            quoteVerify={state.quoteVerify}
-                            quoteVerifying={state.verifying}
-                            quoteVerifyError={state.quoteVerifyError}
-                            challenge={state.challenge}
-                            onRegenerateChallenge={regenerateChallenge}
-                            onRefresh={refresh}
-                            loading={busy}
-                            verifyQuoteUrl={VERIFY_QUOTE_URL}
-                        />
-                    </>
+                    <AttestationResultView
+                        result={state.result}
+                        quoteVerify={state.quoteVerify}
+                        quoteVerifying={state.verifying}
+                        quoteVerifyError={state.quoteVerifyError}
+                        sentChallenge={state.sentChallenge}
+                        acceptDevelopmentFleet={ON_TEST_PLATFORM}
+                        expectations={EXPECTED_APP}
+                        challenge={state.challenge}
+                        onRegenerateChallenge={regenerateChallenge}
+                        onRefresh={refresh}
+                        loading={state.loading}
+                        error={state.error}
+                        verifyQuoteUrl={VERIFY_QUOTE_URL}
+                    />
                 )}
             </div>
         </div>
