@@ -23,7 +23,6 @@ import { formatBytes, formatDate, ownerLabel } from '~/lib/format';
 import { clickSelection } from '~/lib/selection';
 import { fileCount, progressLabel, type TaskProgress } from '~/lib/task-progress';
 import { copyName, type ConflictChoice } from '~/lib/upload-conflict';
-import { useDrive } from '~/lib/use-drive';
 import { errorText } from '~/lib/error-text';
 import { useTrail } from '~/lib/use-trail';
 import { collectDroppedFiles, snapshotEntries } from '~/lib/drop-entries';
@@ -90,7 +89,7 @@ export function FileBrowser({
     /** Close what is open, whose folder is `parentID`. */
     onLeave: (parentID?: string) => void;
 }) {
-    const { reconnect } = useDrive();
+    const [stopped, setStopped] = useState(!!session.ended);
     const rootName = tenant.kind === 'user' ? 'My Drive' : tenant.name;
     const { trail, problem, remember, forget } = useTrail(session, tenant.id, nodeID);
     const last = trail?.[trail.length - 1];
@@ -157,8 +156,11 @@ export function FileBrowser({
         [selected, byId]
     );
 
+    // Whether the last reading of this folder failed.
+    const unread = useRef(false);
     const reload = useCallback(async () => {
         if (!resolved) return;
+        unread.current = false;
         setLoading(true);
         setError(null);
         setSelected(new Set());
@@ -170,6 +172,7 @@ export function FileBrowser({
             );
             setNodes(kids);
         } catch (e) {
+            unread.current = true;
             setError(errorText(e, 'Could not load this folder.'));
         } finally {
             setLoading(false);
@@ -179,6 +182,21 @@ export function FileBrowser({
     useEffect(() => {
         void reload();
     }, [reload]);
+
+    // When the channel stops, the sign-in SDK says so and brings it back (its
+    // card, then its banner). A folder that could not be read meanwhile is read
+    // again after that; any other failure is shown, and the person decides.
+    useEffect(() => {
+        let was = !!session.ended;
+        setStopped(was);
+        return session.onState((state) => {
+            if (state === 'reconnecting') return;
+            const now = state === 'signed-out';
+            setStopped(now);
+            if (was && !now && unread.current) void reload();
+            was = now;
+        });
+    }, [session, reload]);
 
     // While anything in view is still indexing, refresh quietly so the
     // grey processing icon flips to green without user action.
@@ -834,19 +852,9 @@ export function FileBrowser({
                     {problem}
                 </div>
             )}
-            {error && (
-                <div className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-500">
-                    {/* A channel that stopped is the SDK's to explain (its card
-                        covers the page); here only a way back if it was closed. */}
-                    <span className="min-w-0 flex-1">{session.ended ? 'The connection to Drive stopped.' : error}</span>
-                    {session.ended && (
-                        <button
-                            onClick={() => void reconnect()}
-                            className="shrink-0 rounded-full border border-red-500/40 px-3 py-1 text-xs font-medium hover:bg-red-500/10"
-                        >
-                            Reconnect
-                        </button>
-                    )}
+            {error && !stopped && (
+                <div className="mx-4 mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-500">
+                    {error}
                 </div>
             )}
             {newFolder && <NewFolderRow onSubmit={onCreateFolder} onCancel={() => setNewFolder(false)} />}
