@@ -20,7 +20,7 @@ export function SecurityView({
     tenantID: string;
     onBack?: () => void;
 }) {
-    const { configured, state, actions } = useEnclaveAttestation();
+    const { configured, state, busy, refresh, regenerateChallenge } = useEnclaveAttestation();
 
     return (
         <div className="flex flex-1 flex-col overflow-y-auto">
@@ -72,7 +72,7 @@ export function SecurityView({
                         <div>{state.error}</div>
                         <button
                             type="button"
-                            onClick={() => void actions.inspect()}
+                            onClick={refresh}
                             className="rounded-lg border px-3 py-1.5 text-xs font-medium"
                             style={{ borderColor: 'var(--drv-border)' }}
                         >
@@ -87,17 +87,27 @@ export function SecurityView({
                         Verifying the enclave…
                     </div>
                 ) : (
-                    <AttestationResultView
-                        result={state.result}
-                        quoteVerify={state.quoteVerify}
-                        quoteVerifying={state.verifying}
-                        quoteVerifyError={state.quoteVerifyError}
-                        challenge={state.challenge}
-                        onRegenerateChallenge={actions.regenerateChallenge}
-                        onRefresh={() => void actions.inspect()}
-                        loading={state.loading}
-                        verifyQuoteUrl={VERIFY_QUOTE_URL}
-                    />
+                    <>
+                        {state.error && (
+                            <div
+                                role="alert"
+                                className="mb-6 rounded-xl border border-red-200/50 bg-red-50/40 p-5 text-sm text-red-700 dark:border-red-500/20 dark:bg-red-900/10 dark:text-red-300"
+                            >
+                                The last check failed: {state.error}. The report below is from an earlier one.
+                            </div>
+                        )}
+                        <AttestationResultView
+                            result={state.result}
+                            quoteVerify={state.quoteVerify}
+                            quoteVerifying={state.verifying}
+                            quoteVerifyError={state.quoteVerifyError}
+                            challenge={state.challenge}
+                            onRegenerateChallenge={regenerateChallenge}
+                            onRefresh={refresh}
+                            loading={busy}
+                            verifyQuoteUrl={VERIFY_QUOTE_URL}
+                        />
+                    </>
                 )}
             </div>
         </div>
