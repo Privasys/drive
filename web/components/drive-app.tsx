@@ -1,7 +1,9 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { AttestationStatusBadge } from '@privasys/attestation-view';
 import { Navbar, Footer } from '@privasys/ui';
+import { EnclaveAttestationProvider, useEnclaveAttestation } from '~/lib/enclave-attestation';
 import { useDrive } from '~/lib/use-drive';
 import type { Route, View } from '~/lib/route';
 import { useRoute } from '~/lib/use-route';
@@ -19,7 +21,7 @@ import { TrustFooter } from './trust-footer';
 import { StorageGauge } from './storage-gauge';
 import { AppsView } from './apps-view';
 import { AppFoldersView } from './app-folders-view';
-import { AppsIcon, ChartIcon, FolderIcon, GraphIcon, HomeIcon, InboxIcon, PeopleIcon, PlusIcon, ShieldCheck } from './icons';
+import { AppsIcon, ChartIcon, FolderIcon, GraphIcon, HomeIcon, InboxIcon, PeopleIcon, PlusIcon } from './icons';
 
 const FOOTER_LINKS = [{ label: 'Legal', href: 'https://privasys.org/legal/', external: true }];
 
@@ -131,189 +133,201 @@ export function DriveApp() {
     };
 
     return (
-        <div className="flex min-h-screen flex-col" style={{ background: 'var(--drv-surface)' }}>
-            <Navbar
-                brandSuffix="Drive"
-                fullWidth
-                trailing={
-                    <div className="flex items-center gap-3">
-                        <span
-                            className="hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium sm:flex"
-                            style={{ background: 'var(--drv-accent-weak)', color: 'var(--drv-accent)' }}
-                            title="Files are sealed end-to-end to an attested enclave"
-                        >
-                            <ShieldCheck /> Sealed and attested
-                        </span>
-                        <UserMenu name={name} email={me?.email} onSignOut={() => signOut()} />
-                    </div>
-                }
-            />
-
-            <div className="flex flex-1 pt-14">
-                {/* Sidebar: stretches with the row; the nav sticks under the
-                    header. */}
-                <aside
-                    className="hidden w-56 shrink-0 flex-col border-r sm:flex"
-                    style={{ borderColor: 'var(--drv-border)' }}
-                >
-                    <nav className="flex flex-1 flex-col gap-1 overflow-auto p-3">
-                        {personal && (
-                            <SidebarItem
-                                active={view === 'files' && tenant.id === personal.id}
-                                onClick={() => pick(personal)}
-                                icon={<HomeIcon width={18} height={18} />}
-                                label="My Drive"
-                            />
-                        )}
-                        <SidebarItem
-                            active={view === 'shared'}
-                            onClick={() => show('shared')}
-                            icon={<PeopleIcon width={18} height={18} />}
-                            label="Shared with me"
-                        />
-                        <SidebarItem
-                            active={view === 'requests'}
-                            onClick={() => show('requests')}
-                            icon={<InboxIcon width={18} height={18} />}
-                            label="Requests"
-                        />
-                        <SidebarItem
-                            active={view === 'graph'}
-                            onClick={() => show('graph')}
-                            icon={<GraphIcon width={18} height={18} />}
-                            label="Graph"
-                        />
-                        <SidebarItem
-                            active={view === 'apps'}
-                            onClick={() => show('apps')}
-                            icon={<AppsIcon width={18} height={18} />}
-                            label="Apps with access"
-                        />
-                        <SidebarItem
-                            active={view === 'app-folders'}
-                            onClick={() => show('app-folders')}
-                            icon={<FolderIcon width={18} height={18} />}
-                            label="App folders"
-                        />
-                        {canSeeInsights && (
-                            <SidebarItem
-                                active={view === 'insights'}
-                                onClick={() => show('insights')}
-                                icon={<ChartIcon width={18} height={18} />}
-                                label="Insights"
-                            />
-                        )}
-
-                        {/* Workspaces (enterprise tenants) */}
-                        <div
-                            className="mt-4 mb-1 flex items-center justify-between px-4 text-xs font-medium"
-                            style={{ color: 'var(--drv-text-muted)' }}
-                        >
-                            Workspaces
-                            <button
-                                title="New workspace"
-                                onClick={() => setCreating((v) => !v)}
-                                className="rounded p-0.5 hover:bg-[var(--drv-hover)]"
-                            >
-                                <PlusIcon width={14} height={14} />
-                            </button>
+        <EnclaveAttestationProvider>
+            <div className="flex min-h-screen flex-col" style={{ background: 'var(--drv-surface)' }}>
+                <Navbar
+                    brandSuffix="Drive"
+                    fullWidth
+                    trailing={
+                        <div className="flex items-center gap-3">
+                            <HeaderBadge onOpen={() => show('security')} />
+                            <UserMenu name={name} email={me?.email} onSignOut={() => signOut()} />
                         </div>
-                        {creating && (
-                            <div className="mb-1 px-2">
-                                <input
-                                    autoFocus
-                                    value={wsName}
-                                    onChange={(e) => setWsName(e.target.value)}
-                                    onKeyDown={(e) => {
-                                        if (e.key === 'Enter') void createWs();
-                                        if (e.key === 'Escape') setCreating(false);
-                                    }}
-                                    placeholder="Workspace name"
-                                    disabled={wsBusy}
-                                    className="w-full rounded-lg border px-2.5 py-1.5 text-sm outline-none focus:border-[var(--drv-accent)]"
-                                    style={{ borderColor: 'var(--drv-border)', background: 'var(--drv-surface)' }}
-                                />
-                                {wsError && <p className="mt-1 text-xs text-red-500">{wsError}</p>}
-                            </div>
-                        )}
-                        {workspaces.length === 0 && !creating && (
-                            <p className="px-4 py-1 text-xs" style={{ color: 'var(--drv-text-muted)' }}>
-                                Shared drives for a team.
-                            </p>
-                        )}
-                        {workspaces.map((w) => (
-                            <SidebarItem
-                                key={w.id}
-                                active={view === 'files' && tenant.id === w.id}
-                                onClick={() => pick(w)}
-                                icon={<FolderIcon width={18} height={18} />}
-                                label={w.name}
-                            />
-                        ))}
+                    }
+                />
 
-                        {isEnterprise && (
-                            <>
-                                <div
-                                    className="mt-4 mb-1 px-4 text-xs font-medium"
-                                    style={{ color: 'var(--drv-text-muted)' }}
-                                >
-                                    {tenant.name}
-                                </div>
+                <div className="flex flex-1 pt-14">
+                    {/* Sidebar: stretches with the row; the nav sticks under the
+                        header. */}
+                    <aside
+                        className="hidden w-56 shrink-0 flex-col border-r sm:flex"
+                        style={{ borderColor: 'var(--drv-border)' }}
+                    >
+                        <nav className="flex flex-1 flex-col gap-1 overflow-auto p-3">
+                            {personal && (
                                 <SidebarItem
-                                    active={view === 'members'}
-                                    onClick={() => show('members')}
-                                    icon={<PeopleIcon width={18} height={18} />}
-                                    label="Members"
+                                    active={view === 'files' && tenant.id === personal.id}
+                                    onClick={() => pick(personal)}
+                                    icon={<HomeIcon width={18} height={18} />}
+                                    label="My Drive"
                                 />
-                            </>
+                            )}
+                            <SidebarItem
+                                active={view === 'shared'}
+                                onClick={() => show('shared')}
+                                icon={<PeopleIcon width={18} height={18} />}
+                                label="Shared with me"
+                            />
+                            <SidebarItem
+                                active={view === 'requests'}
+                                onClick={() => show('requests')}
+                                icon={<InboxIcon width={18} height={18} />}
+                                label="Requests"
+                            />
+                            <SidebarItem
+                                active={view === 'graph'}
+                                onClick={() => show('graph')}
+                                icon={<GraphIcon width={18} height={18} />}
+                                label="Graph"
+                            />
+                            <SidebarItem
+                                active={view === 'apps'}
+                                onClick={() => show('apps')}
+                                icon={<AppsIcon width={18} height={18} />}
+                                label="Apps with access"
+                            />
+                            <SidebarItem
+                                active={view === 'app-folders'}
+                                onClick={() => show('app-folders')}
+                                icon={<FolderIcon width={18} height={18} />}
+                                label="App folders"
+                            />
+                            {canSeeInsights && (
+                                <SidebarItem
+                                    active={view === 'insights'}
+                                    onClick={() => show('insights')}
+                                    icon={<ChartIcon width={18} height={18} />}
+                                    label="Insights"
+                                />
+                            )}
+
+                            {/* Workspaces (enterprise tenants) */}
+                            <div
+                                className="mt-4 mb-1 flex items-center justify-between px-4 text-xs font-medium"
+                                style={{ color: 'var(--drv-text-muted)' }}
+                            >
+                                Workspaces
+                                <button
+                                    title="New workspace"
+                                    onClick={() => setCreating((v) => !v)}
+                                    className="rounded p-0.5 hover:bg-[var(--drv-hover)]"
+                                >
+                                    <PlusIcon width={14} height={14} />
+                                </button>
+                            </div>
+                            {creating && (
+                                <div className="mb-1 px-2">
+                                    <input
+                                        autoFocus
+                                        value={wsName}
+                                        onChange={(e) => setWsName(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter') void createWs();
+                                            if (e.key === 'Escape') setCreating(false);
+                                        }}
+                                        placeholder="Workspace name"
+                                        disabled={wsBusy}
+                                        className="w-full rounded-lg border px-2.5 py-1.5 text-sm outline-none focus:border-[var(--drv-accent)]"
+                                        style={{ borderColor: 'var(--drv-border)', background: 'var(--drv-surface)' }}
+                                    />
+                                    {wsError && <p className="mt-1 text-xs text-red-500">{wsError}</p>}
+                                </div>
+                            )}
+                            {workspaces.length === 0 && !creating && (
+                                <p className="px-4 py-1 text-xs" style={{ color: 'var(--drv-text-muted)' }}>
+                                    Shared drives for a team.
+                                </p>
+                            )}
+                            {workspaces.map((w) => (
+                                <SidebarItem
+                                    key={w.id}
+                                    active={view === 'files' && tenant.id === w.id}
+                                    onClick={() => pick(w)}
+                                    icon={<FolderIcon width={18} height={18} />}
+                                    label={w.name}
+                                />
+                            ))}
+
+                            {isEnterprise && (
+                                <>
+                                    <div
+                                        className="mt-4 mb-1 px-4 text-xs font-medium"
+                                        style={{ color: 'var(--drv-text-muted)' }}
+                                    >
+                                        {tenant.name}
+                                    </div>
+                                    <SidebarItem
+                                        active={view === 'members'}
+                                        onClick={() => show('members')}
+                                        icon={<PeopleIcon width={18} height={18} />}
+                                        label="Members"
+                                    />
+                                </>
+                            )}
+                        </nav>
+                        <StorageGauge key={tenant.id} session={session} tenant={tenant} />
+                        <TrustFooter session={session} onOpenSecurity={() => show('security')} />
+                    </aside>
+
+                    {/* Main */}
+                    <main className="flex min-w-0 flex-1 flex-col" style={{ background: 'var(--drv-surface-2)' }}>
+                        <KeyBanner />
+                        <KeyRenewalNotice key={`renewal-${tenant.id}`} session={session} tenantID={tenant.id} />
+                        {view === 'files' ? (
+                            <FileBrowser
+                                key={tenant.id}
+                                session={session}
+                                tenant={tenant}
+                                me={me}
+                                nodeID={route?.nodeID}
+                                onOpen={(id) => go(files(id))}
+                                onLeave={(parentID) => leave(files(parentID))}
+                            />
+                        ) : view === 'shared' ? (
+                            shared
+                        ) : view === 'requests' ? (
+                            <RequestsView session={session} tenant={tenant} />
+                        ) : view === 'insights' ? (
+                            <InsightsView key={tenant.id} session={session} tenant={tenant} />
+                        ) : view === 'graph' ? (
+                            <GraphView key={tenant.id} session={session} tenant={tenant} />
+                        ) : view === 'apps' ? (
+                            <AppsView key={tenant.id} session={session} tenant={tenant} />
+                        ) : view === 'app-folders' ? (
+                            <AppFoldersView key={tenant.id} session={session} token={holderToken} />
+                        ) : view === 'security' ? (
+                            <SecurityView session={session} tenantID={tenant.id} onBack={() => leave(files())} />
+                        ) : (
+                            <MembersView session={session} tenant={tenant} mySub={me?.sub ?? ''} />
                         )}
-                    </nav>
-                    <StorageGauge key={tenant.id} session={session} tenant={tenant} />
-                    <TrustFooter session={session} onOpenSecurity={() => show('security')} />
-                </aside>
+                    </main>
+                </div>
 
-                {/* Main */}
-                <main className="flex min-w-0 flex-1 flex-col" style={{ background: 'var(--drv-surface-2)' }}>
-                    <KeyBanner />
-                    <KeyRenewalNotice key={`renewal-${tenant.id}`} session={session} tenantID={tenant.id} />
-                    {view === 'files' ? (
-                        <FileBrowser
-                            key={tenant.id}
-                            session={session}
-                            tenant={tenant}
-                            me={me}
-                            nodeID={route?.nodeID}
-                            onOpen={(id) => go(files(id))}
-                            onLeave={(parentID) => leave(files(parentID))}
-                        />
-                    ) : view === 'shared' ? (
-                        shared
-                    ) : view === 'requests' ? (
-                        <RequestsView session={session} tenant={tenant} />
-                    ) : view === 'insights' ? (
-                        <InsightsView key={tenant.id} session={session} tenant={tenant} />
-                    ) : view === 'graph' ? (
-                        <GraphView key={tenant.id} session={session} tenant={tenant} />
-                    ) : view === 'apps' ? (
-                        <AppsView key={tenant.id} session={session} tenant={tenant} />
-                    ) : view === 'app-folders' ? (
-                        <AppFoldersView key={tenant.id} session={session} token={holderToken} />
-                    ) : view === 'security' ? (
-                        <SecurityView session={session} tenantID={tenant.id} onBack={() => leave(files())} />
-                    ) : (
-                        <MembersView session={session} tenant={tenant} mySub={me?.sub ?? ''} />
-                    )}
-                </main>
+                {/* !mt-0 overrides the shared footer's 7.5rem marketing-page
+                    top margin, which does not belong in an app shell. */}
+                <Footer
+                    className="!mt-0"
+                    companyLine="Every file is sealed inside a hardware-protected enclave. Verify its attestation yourself; you don't have to trust us."
+                    links={FOOTER_LINKS}
+                />
             </div>
+        </EnclaveAttestationProvider>
+    );
+}
 
-            {/* !mt-0 overrides the shared footer's 7.5rem marketing-page
-                top margin, which does not belong in an app shell. */}
-            <Footer
-                className="!mt-0"
-                companyLine="Every file is sealed inside a hardware-protected enclave. Verify its attestation yourself; you don't have to trust us."
-                links={FOOTER_LINKS}
-            />
-        </div>
+// The result of the page's live check of the enclave, in the header. Opens the
+// full report.
+function HeaderBadge({ onOpen }: { onOpen: () => void }) {
+    const { status, reason } = useEnclaveAttestation();
+    return (
+        <button
+            type="button"
+            onClick={onOpen}
+            title="Open the enclave attestation report"
+            className="hidden items-center rounded-full transition-opacity hover:opacity-80 sm:flex"
+        >
+            <AttestationStatusBadge status={status} reason={reason} verifiedLabel="Enclave verified" />
+        </button>
     );
 }
 

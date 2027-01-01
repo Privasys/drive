@@ -2,29 +2,16 @@
 
 import { useEffect, useState } from 'react';
 import type { AppChannel } from '@privasys/auth';
-import {
-    AttestationStatusBadge,
-    attestationStatusOf,
-    computeAttestationSummary,
-    useAttestation
-} from '@privasys/attestation-view';
-import { useAuth } from '~/lib/privasys-auth';
-import { RUNTIME } from '~/lib/runtime-config';
+import { AttestationStatusBadge } from '@privasys/attestation-view';
+import { useEnclaveAttestation } from '~/lib/enclave-attestation';
 import { getStatus } from '~/lib/drive-api';
 
 // Sidebar footer trust block, mirroring chat's "Secure enclave ✓ Verified"
-// pill. It runs a live attestation of the Drive enclave (the same handshake
-// the Security view offers, but headless) and shows the UI and backend build
-// ids so what you are looking at is always identifiable.
-//
-// The attestation needs the Drive app id (runtime config, from the service)
-// to address the platform attest endpoint; without it the pill reads "Not
-// attested" rather than lying.
+// pill. It summarises the page's live attestation of the Drive enclave and
+// shows the UI and backend build ids so what you are looking at is always
+// identifiable.
 
-const API_BASE = RUNTIME.apiBase;
-const APP_ID = RUNTIME.appId;
 const UI_COMMIT = process.env.NEXT_PUBLIC_COMMIT_SHA ?? '';
-const AS_VERIFY = 'https://as.privasys.org/verify-quote';
 
 export function TrustFooter({
     session,
@@ -34,19 +21,7 @@ export function TrustFooter({
     /** Open the full-pane Security view (the whole pill is the trigger). */
     onOpenSecurity?: () => void;
 }) {
-    const { token } = useAuth();
-
-    const attestUrl = APP_ID ? `${API_BASE}/api/v1/apps/${APP_ID}/attest` : '';
-    const [state] = useAttestation({
-        attestUrl,
-        verifyQuoteUrl: AS_VERIFY,
-        token: () => token('attestation-server'),
-        verifyQuoteToken: () => token('attestation-server'),
-        autoInspect: Boolean(attestUrl),
-        autoVerifyQuote: true
-    });
-    const summary = computeAttestationSummary(state, undefined);
-    const { status, reason } = attestationStatusOf(summary, Boolean(attestUrl));
+    const { status, reason } = useEnclaveAttestation();
 
     // Backend build id, read once from /status over the sealed session.
     const [backend, setBackend] = useState<string | null>(null);

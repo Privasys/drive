@@ -1,20 +1,15 @@
 'use client';
 
-import { AttestationResultView, useAttestation } from '@privasys/attestation-view';
+import { AttestationResultView } from '@privasys/attestation-view';
 import type { AppChannel } from '@privasys/auth';
 import { KeyRenewalList } from './key-renewals';
-import { useAuth } from '~/lib/privasys-auth';
-import { RUNTIME } from '~/lib/runtime-config';
+import { useEnclaveAttestation, VERIFY_QUOTE_URL } from '~/lib/enclave-attestation';
 
-// Full-pane Security view for the Drive enclave, reached from the sidebar
-// trust footer. Runs the same live attestation the footer pill summarises,
-// then renders the full report (quote, certificate, platform extensions)
-// via the shared @privasys/attestation-view component — identical wording
-// and layout to the chat and developer-portal security surfaces.
-
-const API_BASE = RUNTIME.apiBase;
-const APP_ID = RUNTIME.appId;
-const AS_VERIFY = 'https://as.privasys.org/verify-quote';
+// Full-pane Security view for the Drive enclave, reached from the header badge
+// and the sidebar trust footer. Renders the full report (quote, certificate,
+// platform extensions) of the check those two summarise, via the shared
+// @privasys/attestation-view component: the wording and layout of the chat and
+// developer-portal security surfaces.
 
 export function SecurityView({
     session,
@@ -25,16 +20,7 @@ export function SecurityView({
     tenantID: string;
     onBack?: () => void;
 }) {
-    const { token } = useAuth();
-    const attestUrl = APP_ID ? `${API_BASE}/api/v1/apps/${APP_ID}/attest` : '';
-    const [state, actions] = useAttestation({
-        attestUrl,
-        verifyQuoteUrl: AS_VERIFY,
-        token: () => token('attestation-server'),
-        verifyQuoteToken: () => token('attestation-server'),
-        autoInspect: Boolean(attestUrl),
-        autoVerifyQuote: Boolean(attestUrl)
-    });
+    const { configured, state, actions } = useEnclaveAttestation();
 
     return (
         <div className="flex flex-1 flex-col overflow-y-auto">
@@ -68,13 +54,13 @@ export function SecurityView({
                     </h1>
                     <p className="mt-1 text-sm" style={{ color: 'var(--drv-text-secondary)' }}>
                         Live attestation of the Drive enclave that seals and stores your files.
-                        Verify it yourself — you don&apos;t have to trust the operator.
+                        Verify it yourself: you don&apos;t have to trust the operator.
                     </p>
                 </header>
 
                 <KeyRenewalList session={session} tenantID={tenantID} />
 
-                {!attestUrl ? (
+                {!configured ? (
                     <div
                         className="rounded-xl border p-5 text-sm"
                         style={{ borderColor: 'var(--drv-border)', color: 'var(--drv-text-muted)' }}
@@ -110,7 +96,7 @@ export function SecurityView({
                         onRegenerateChallenge={actions.regenerateChallenge}
                         onRefresh={() => void actions.inspect()}
                         loading={state.loading}
-                        verifyQuoteUrl={AS_VERIFY}
+                        verifyQuoteUrl={VERIFY_QUOTE_URL}
                     />
                 )}
             </div>
